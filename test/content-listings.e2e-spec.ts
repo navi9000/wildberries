@@ -79,8 +79,8 @@ describe('Content listings startup (e2e)', () => {
 
   it('uses the existing Redis map and responds with done without fetching cards', async () => {
     const redisClient = createRedisClient({
-      '0123456789012': '101',
-      '1234567890123': '202',
+      '0123456789012': JSON.stringify({ chrtID: 101, inStock: 0 }),
+      '1234567890123': JSON.stringify({ chrtID: 202, inStock: 0 }),
     });
     const application = await createApplication(redisClient);
 
@@ -127,7 +127,10 @@ describe('Content listings startup (e2e)', () => {
     const expectedListings = Object.fromEntries(
       [...firstPageCards, ...secondPageCards].map((card) => {
         const size = card.sizes[0];
-        return [size.skus[0], String(size.chrtID)];
+        return [
+          size.skus[0],
+          JSON.stringify({ chrtID: size.chrtID, inStock: 0 }),
+        ];
       }),
     );
 

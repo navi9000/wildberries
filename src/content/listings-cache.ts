@@ -12,7 +12,7 @@ import { createClient, type RedisClientType } from 'redis';
 import { ContentService } from './content.service.js';
 
 export const LISTINGS_REDIS = 'LISTINGS_REDIS';
-export const LISTINGS_CACHE_KEY = 'content:listings:sku-to-chrt-id';
+export const LISTINGS_CACHE_KEY = 'wildberries:listings:sku-to-chrt-id';
 
 export const listingsRedisProvider: FactoryProvider<RedisClientType> = {
   provide: LISTINGS_REDIS,
@@ -66,7 +66,10 @@ export class ListingsCacheInitializer implements OnApplicationBootstrap {
     const listings = await this.contentService.getAllListings();
     if (Object.keys(listings).length > 0) {
       const stringListings = Object.fromEntries(
-        Object.entries(listings).map(([sku, chrtID]) => [sku, String(chrtID)]),
+        Object.entries(listings).map(([sku, chrtID]) => [
+          sku,
+          JSON.stringify({ chrtID: chrtID, inStock: 0 }),
+        ]),
       );
       await this.redis.hSet(LISTINGS_CACHE_KEY, stringListings);
     }
