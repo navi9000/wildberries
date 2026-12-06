@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { HttpService } from '@nestjs/axios';
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { firstValueFrom } from 'rxjs';
@@ -28,6 +30,11 @@ interface CardsListResponse {
   };
 }
 
+interface StockItem {
+  skus: string;
+  inStock: number;
+}
+
 function isListingsCursor(cursor: unknown): cursor is ListingsCursor {
   if (typeof cursor !== 'object' || cursor === null || Array.isArray(cursor)) {
     return false;
@@ -48,6 +55,37 @@ function isListingsCursor(cursor: unknown): cursor is ListingsCursor {
 @Injectable()
 export class ContentService {
   constructor(@Inject(CONTENT_API) private readonly contentApi: HttpService) {}
+
+  async getStocks(): Promise<StockItem[]> {
+    const csv = await readFile(
+      resolve(process.cwd(), 'csv', 'stocks.csv'),
+      'utf8',
+    );
+    const [header, ...rows] = csv.replace(/^\uFEFF/, '').split(/\r?\n/);
+    if (header?.trim() !== 'баркод;остаток') {
+      throw new Error('Invalid stock CSV header');
+    }
+
+    return rows.flatMap((row, index) => {
+      if (row.trim() === '') {
+        return [];
+      }
+
+      const columns = row.split(';');
+      if (columns.length !== 2) {
+        throw new Error(`Invalid stock CSV row ${index + 2}`);
+      }
+
+      const [skus, stock] = columns.map((column) => column.trim());
+      const parsedStock = Number(stock);
+      const inStock = Number.isFinite(parsedStock) ? parsedStock : 0;
+      if (!skus) {
+        throw new Error(`Invalid stock CSV row ${index + 2}`);
+      }
+
+      return [{ skus, inStock }];
+    });
+  }
 
   async getListings(cursor?: ListingsCursor): Promise<Record<string, number>> {
     const requestCursor =

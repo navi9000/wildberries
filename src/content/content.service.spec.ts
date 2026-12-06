@@ -1,8 +1,25 @@
+const { readFileMock } = vi.hoisted(() => ({
+  readFileMock:
+    vi.fn<(path: string, encoding: BufferEncoding) => Promise<string>>(),
+}));
+
+vi.mock('node:fs/promises', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:fs/promises')>()),
+  readFile: readFileMock,
+}));
+
 import { BadRequestException } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { of } from 'rxjs';
 import { CONTENT_API } from '../http-clients/http-clients.module.js';
 import { ContentService } from './content.service.js';
+
+const stocksCsv = [
+  'баркод;остаток',
+  '2043496928494;194',
+  '2022981930624;69',
+  '2085667241704;0',
+].join('\n');
 
 const cardsResponse = {
   data: {
@@ -29,6 +46,8 @@ describe('ContentService', () => {
   beforeEach(async () => {
     contentClient.post.mockReset();
     contentClient.post.mockReturnValue(of(cardsResponse));
+    readFileMock.mockReset();
+    readFileMock.mockResolvedValue(stocksCsv);
 
     app = await Test.createTestingModule({
       providers: [
@@ -80,6 +99,41 @@ describe('ContentService', () => {
         settings: expect.objectContaining({ cursor }),
       }),
     );
+  });
+
+  it('reads SKU and numeric stock values from csv/stocks.csv', async () => {
+    const service = app.get(ContentService);
+
+    const stocks = await service.getStocks();
+
+    expect(stocks.slice(0, 2)).toEqual([
+      { skus: '2043496928494', inStock: 194 },
+      { skus: '2022981930624', inStock: 69 },
+    ]);
+    expect(stocks).toContainEqual({ skus: '2085667241704', inStock: 0 });
+    expect(
+      stocks.every(
+        ({ skus, inStock }) =>
+          typeof skus === 'string' && typeof inStock === 'number',
+      ),
+    ).toBe(true);
+    expect(contentClient.post).not.toHaveBeenCalled();
+  });
+
+  it('uses zero when a CSV row has an empty stock column', async () => {
+    readFileMock.mockResolvedValue('баркод;остаток\nempty-stock-sku;');
+    const stocks = await app.get(ContentService).getStocks();
+
+    expect(stocks).toEqual([{ skus: 'empty-stock-sku', inStock: 0 }]);
+  });
+
+  it('uses zero when a CSV row has a non-numeric stock value', async () => {
+    readFileMock.mockResolvedValue(
+      'баркод;остаток\nnon-numeric-stock-sku;not-a-number',
+    );
+    const stocks = await app.get(ContentService).getStocks();
+
+    expect(stocks).toEqual([{ skus: 'non-numeric-stock-sku', inStock: 0 }]);
   });
 
   it('spaces paginated Content API requests by at least 600 ms', async () => {
