@@ -1,41 +1,47 @@
 import { existsSync } from 'node:fs';
 import { HttpService } from '@nestjs/axios';
+import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import axios from 'axios';
 import { firstValueFrom } from 'rxjs';
+import {
+  COMMON_API,
+  CONTENT_API,
+  MARKETPLACE_API,
+} from '../src/http-clients/http-clients.module.js';
 
 const clients = [
-  { token: 'CONTENT_API', env: 'CONTENT_API_ROOT' },
-  { token: 'MARKETPLACE_API', env: 'MARKETPLACE_API_ROOT' },
-  { token: 'COMMON_API', env: 'COMMON_API_ROOT' },
+  { token: CONTENT_API, env: 'CONTENT_API_ROOT' },
+  { token: MARKETPLACE_API, env: 'MARKETPLACE_API_ROOT' },
+  { token: COMMON_API, env: 'COMMON_API_ROOT' },
 ] as const;
 
-describe('Live API ping checks', () => {
-  let app: TestingModule;
+describe('External HTTP clients (e2e)', () => {
+  let app: INestApplication;
 
   beforeAll(async () => {
     if (existsSync('.env')) {
       process.loadEnvFile();
     }
 
-    const missingRoots = clients
-      .filter(({ env }) => !process.env[env])
-      .map(({ env }) => env);
+    const missingEnvironment = [
+      ...clients.map(({ env }) => env),
+      'WILDBERRIES_TOKEN',
+    ].filter((name) => !process.env[name]);
 
-    if (missingRoots.length > 0) {
+    if (missingEnvironment.length > 0) {
       throw new Error(
-        `Missing API root environment variables: ${missingRoots.join(', ')}`,
+        `Missing live API environment variables: ${missingEnvironment.join(', ')}`,
       );
     }
 
-    const { AppModule } = await import('../app.module.js');
-    app = await Test.createTestingModule({
+    const { AppModule } = await import('../src/app.module.js');
+    const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
-  });
 
-  afterAll(async () => {
-    await app?.close();
+    app = moduleFixture.createNestApplication();
+    await app.init();
   });
 
   it.each(clients)(
@@ -65,4 +71,8 @@ describe('Live API ping checks', () => {
     },
     15_000,
   );
+
+  afterAll(async () => {
+    await app?.close();
+  });
 });

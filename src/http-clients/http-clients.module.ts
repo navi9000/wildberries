@@ -20,7 +20,10 @@ function createHttpClientProvider(
       const axiosInstance = httpService.axiosRef.create({
         baseURL: configService.get<string>(environmentVariable),
       });
-      axiosInstance.defaults.headers.common.Authorization = `Bearer ${configService.getOrThrow<string>('WILDBERRIES_TOKEN')}`;
+      const token = configService.get<string>('WILDBERRIES_TOKEN');
+      if (token) {
+        axiosInstance.defaults.headers.common.Authorization = `Bearer ${token}`;
+      }
 
       return new HttpService(axiosInstance);
     },
