@@ -82,6 +82,54 @@ describe('ContentService', () => {
     );
   });
 
+  it('spaces paginated Content API requests by at least 600 ms', async () => {
+    const firstPageCards = Array.from({ length: 100 }, (_, index) => ({
+      sizes: [{ chrtID: index + 1, skus: [String(index + 1)] }],
+    }));
+    contentClient.post
+      .mockReturnValueOnce(
+        of({
+          data: {
+            cards: firstPageCards,
+            cursor: {
+              total: firstPageCards.length,
+              updatedAt: '2026-01-01T00:00:00Z',
+              nmID: 100,
+            },
+          },
+        }),
+      )
+      .mockReturnValueOnce(
+        of({
+          data: {
+            cards: [],
+            cursor: {
+              total: 0,
+              updatedAt: '2026-01-01T00:00:00Z',
+              nmID: 100,
+            },
+          },
+        }),
+      );
+    vi.useFakeTimers();
+
+    try {
+      const listingsPromise = app.get(ContentService).getAllListings();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(contentClient.post).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(599);
+      expect(contentClient.post).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(listingsPromise).resolves.toHaveProperty('1', 1);
+      expect(contentClient.post).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([{ limit: 0 }, { limit: 101 }])(
     'rejects invalid cursor $limit with HTTP 400',
     async (cursor) => {

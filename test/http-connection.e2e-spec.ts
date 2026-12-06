@@ -9,6 +9,7 @@ import {
   CONTENT_API,
   MARKETPLACE_API,
 } from '../src/http-clients/http-clients.module.js';
+import { LISTINGS_REDIS } from '../src/content/listings-cache.js';
 
 const clients = [
   { token: CONTENT_API, env: 'CONTENT_API_ROOT' },
@@ -38,8 +39,15 @@ describe('External HTTP clients (e2e)', () => {
     const { AppModule } = await import('../src/app.module.js');
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
-
+    })
+      .overrideProvider(LISTINGS_REDIS)
+      .useValue({
+        isOpen: false,
+        connect: async () => undefined,
+        hGetAll: async () => ({ '0123456789012': '101' }),
+        hSet: async () => 1,
+      })
+      .compile();
     app = moduleFixture.createNestApplication();
     await app.init();
   });
