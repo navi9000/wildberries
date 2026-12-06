@@ -31,6 +31,22 @@
 $ pnpm install
 ```
 
+## Redis
+
+Start the local Redis container:
+
+```bash
+docker compose up -d redis
+```
+
+Redis is available at `127.0.0.1:6379`. Its data is stored in the `redis-data` Docker volume.
+
+Stop and remove the container with:
+
+```bash
+docker compose down
+```
+
 ## Compile and run the project
 
 ```bash
