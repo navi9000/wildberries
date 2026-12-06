@@ -5,9 +5,16 @@ interface ConfiguredHttpClient {
   axiosRef: {
     defaults: {
       baseURL?: string;
+      headers: {
+        common: {
+          Authorization?: string;
+        };
+      };
     };
   };
 }
+
+const testToken = 'test-wildberries-token';
 
 const clients = [
   {
@@ -29,9 +36,13 @@ const clients = [
 
 describe('AppModule HTTP clients', () => {
   let app: TestingModule;
+  let previousToken: string | undefined;
   const previousValues = new Map<string, string | undefined>();
 
   beforeEach(() => {
+    previousToken = process.env.WILDBERRIES_TOKEN;
+    process.env.WILDBERRIES_TOKEN = testToken;
+
     for (const client of clients) {
       previousValues.set(client.env, process.env[client.env]);
       process.env[client.env] = client.baseURL;
@@ -50,6 +61,12 @@ describe('AppModule HTTP clients', () => {
       }
     }
     previousValues.clear();
+
+    if (previousToken === undefined) {
+      delete process.env.WILDBERRIES_TOKEN;
+    } else {
+      process.env.WILDBERRIES_TOKEN = previousToken;
+    }
   });
 
   it.each(clients)(
@@ -63,6 +80,9 @@ describe('AppModule HTTP clients', () => {
 
       expect(client.axiosRef.defaults.baseURL).toBe(process.env[env]);
       expect(client.axiosRef.defaults.baseURL).toBe(baseURL);
+      expect(client.axiosRef.defaults.headers.common.Authorization).toBe(
+        `Bearer ${testToken}`,
+      );
     },
   );
 });

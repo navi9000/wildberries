@@ -1,4 +1,5 @@
 import { HttpModule, HttpService } from '@nestjs/axios';
+import { ConfigService } from '@nestjs/config';
 import { Module, type FactoryProvider } from '@nestjs/common';
 
 export const CONTENT_API = 'CONTENT_API';
@@ -6,9 +7,7 @@ export const MARKETPLACE_API = 'MARKETPLACE_API';
 export const COMMON_API = 'COMMON_API';
 
 type ApiRootEnvironmentVariable =
-  | 'CONTENT_API_ROOT'
-  | 'MARKETPLACE_API_ROOT'
-  | 'COMMON_API_ROOT';
+  'CONTENT_API_ROOT' | 'MARKETPLACE_API_ROOT' | 'COMMON_API_ROOT';
 
 function createHttpClientProvider(
   token: string,
@@ -16,13 +15,15 @@ function createHttpClientProvider(
 ): FactoryProvider<HttpService> {
   return {
     provide: token,
-    inject: [HttpService],
-    useFactory: (httpService: HttpService) =>
-      new HttpService(
-        httpService.axiosRef.create({
-          baseURL: process.env[environmentVariable],
-        }),
-      ),
+    inject: [HttpService, ConfigService],
+    useFactory: (httpService: HttpService, configService: ConfigService) => {
+      const axiosInstance = httpService.axiosRef.create({
+        baseURL: configService.get<string>(environmentVariable),
+      });
+      axiosInstance.defaults.headers.common.Authorization = `Bearer ${configService.getOrThrow<string>('WILDBERRIES_TOKEN')}`;
+
+      return new HttpService(axiosInstance);
+    },
   };
 }
 

@@ -3,7 +3,6 @@ import { HttpService } from '@nestjs/axios';
 import { Test, TestingModule } from '@nestjs/testing';
 import axios from 'axios';
 import { firstValueFrom } from 'rxjs';
-import { AppModule } from '../app.module.js';
 
 const clients = [
   { token: 'CONTENT_API', env: 'CONTENT_API_ROOT' },
@@ -29,6 +28,7 @@ describe('Live API ping checks', () => {
       );
     }
 
+    const { AppModule } = await import('../app.module.js');
     app = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();

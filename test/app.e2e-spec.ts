@@ -6,8 +6,12 @@ import { AppModule } from './../src/app.module.js';
 
 describe('AppController (e2e)', () => {
   let app: INestApplication<App>;
+  let previousToken: string | undefined;
 
   beforeEach(async () => {
+    previousToken = process.env.WILDBERRIES_TOKEN;
+    process.env.WILDBERRIES_TOKEN = 'e2e-test-token';
+
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -22,5 +26,11 @@ describe('AppController (e2e)', () => {
 
   afterEach(async () => {
     await app.close();
+
+    if (previousToken === undefined) {
+      delete process.env.WILDBERRIES_TOKEN;
+    } else {
+      process.env.WILDBERRIES_TOKEN = previousToken;
+    }
   });
 });
