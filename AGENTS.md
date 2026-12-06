@@ -8,6 +8,8 @@ As stock-update features are added, keep HTTP routing in controllers and put sto
 
 Use the official NestJS guidance for [modules](https://docs.nestjs.com/modules), [providers and dependency injection](https://docs.nestjs.com/providers), and [controllers](https://docs.nestjs.com/controllers).
 
+Use the [Wildberries API information documentation](https://dev.wildberries.ru/en/docs/openapi/api-information) as the reference for Wildberries API details.
+
 ## Commands
 
 Use pnpm. CI uses Node.js `22.22.3` and pnpm `10.27.0`.
