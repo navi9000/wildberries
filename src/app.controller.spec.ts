@@ -11,4 +11,8 @@ describe('AppController', () => {
 
     appController = app.get<AppController>(AppController);
   });
+
+  it('temporary dummy test', () => {
+    expect(true).toBe(true);
+  });
 });

@@ -43,6 +43,7 @@ jobs:
 
       - name: Run all tests
         run: pnpm test
+        run: pnpm test:e2e
 
       - name: Build all apps
         run: pnpm build
