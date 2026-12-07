@@ -41,15 +41,13 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Set up environment
+      - name: Run all tests
         env:
           WILDBERRIES_TOKEN: ${{ vars.WILDBERRIES_TOKEN }}
           CONTENT_API_ROOT: ${{ vars.CONTENT_API_ROOT }}
           MARKETPLACE_API_ROOT: ${{ vars.MARKETPLACE_API_ROOT }}
           COMMON_API_ROOT: ${{ vars.COMMON_API_ROOT }}
           WILDBERRIES_SANDBOX: 'true'
-
-      - name: Run all tests
         run: pnpm test && pnpm test:e2e
 
       - name: Build all apps
