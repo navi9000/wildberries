@@ -155,7 +155,17 @@ describe('Marketplace stocks update (e2e)', () => {
         const warehouseId = Number(url.slice(url.lastIndexOf('/') + 1));
         return of({
           data: {
-            stocks: [{ chrtId: 99, amount: warehouseId === 123 ? 3 : 1 }],
+            stocks: body.chrtIds.map((chrtId) => ({
+              chrtId,
+              amount:
+                chrtId === 99
+                  ? warehouseId === 123
+                    ? 3
+                    : 1
+                  : warehouseId === 123
+                    ? 1
+                    : 0,
+            })),
           },
         });
       },
@@ -175,9 +185,10 @@ describe('Marketplace stocks update (e2e)', () => {
     vi.useFakeTimers();
     const random = vi.spyOn(Math, 'random').mockReturnValue(0);
     try {
-      const updatePromise = application
-        .get(MarketplaceService)
-        .updateStocks([{ chrtId: 99, amount: 7, amountDiff: 3 }]);
+      const updatePromise = application.get(MarketplaceService).updateStocks([
+        { chrtId: 99, amount: 7, amountDiff: 3 },
+        { chrtId: 100, amount: 2, amountDiff: 2 },
+      ]);
 
       await vi.runAllTimersAsync();
 
@@ -186,13 +197,17 @@ describe('Marketplace stocks update (e2e)', () => {
         WAREHOUSE_IDS_KEY,
       );
       expect(postRequests).toEqual([
-        { url: '/api/v3/stocks/123', body: { chrtIds: [99] } },
-        { url: '/api/v3/stocks/456', body: { chrtIds: [99] } },
+        { url: '/api/v3/stocks/123', body: { chrtIds: [99, 100] } },
+        { url: '/api/v3/stocks/456', body: { chrtIds: [99, 100] } },
       ]);
       expect(putRequests).toEqual([
         {
           url: '/api/v3/stocks/123',
           body: { stocks: [{ chrtId: 99, amount: 6 }] },
+        },
+        {
+          url: '/api/v3/stocks/123',
+          body: { stocks: [{ chrtId: 100, amount: 3 }] },
         },
       ]);
       expect(random).toHaveBeenCalled();
@@ -204,7 +219,7 @@ describe('Marketplace stocks update (e2e)', () => {
 
       expect(redisClient.values.has(STOCK_UPDATE_STATUS_KEY)).toBe(true);
       const status = readUpdateStatus(redisClient.values);
-      expect(status.updatedPositions).toBe(1);
+      expect(status.updatedPositions).toBe(2);
       expect(status.errors).toEqual([]);
       expect(Number.isNaN(Date.parse(status.lastRunAt))).toBe(false);
     } finally {

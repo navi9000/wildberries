@@ -22,11 +22,10 @@ export async function requestWithLogging<T>({
     return response;
   } catch (error) {
     const status = isAxiosError(error) ? error.response?.status : undefined;
-    Logger.error(
+    Logger.log(
       `Wildberries API response: ${status ?? 'unknown'} ${
         error instanceof Error ? error.message : String(error)
       }`,
-      undefined,
       context,
     );
     throw error;
