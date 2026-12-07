@@ -227,6 +227,108 @@ describe('Marketplace stocks update (e2e)', () => {
     }
   });
 
+  it('delays the next request after HTTP 4XX responses exhaust burst capacity', async () => {
+    const redisClient = createRedisClient();
+    const requestTimes: number[] = [];
+    const requestError = Object.assign(new Error('Bad Request'), {
+      isAxiosError: true,
+      response: { status: 400, data: {} },
+    });
+    marketplaceApi.post.mockImplementation(() => {
+      requestTimes.push(Date.now());
+      return throwError(() => requestError);
+    });
+    marketplaceApi.put.mockImplementation(() => {
+      requestTimes.push(Date.now());
+      return of({ data: {} });
+    });
+    const logError = vi.spyOn(Logger, 'error').mockImplementation(() => {});
+    const application = await createApplication(redisClient);
+
+    vi.useFakeTimers();
+    try {
+      const service = application.get(MarketplaceService);
+      const firstRequest = service.getStocks(123, [99]);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(firstRequest).resolves.toBeNull();
+
+      const secondRequest = service.getStocks(123, [99]);
+      await vi.advanceTimersByTimeAsync(200);
+      await expect(secondRequest).resolves.toBeNull();
+
+      const thirdRequest = service.getStocks(123, [99]);
+      await vi.advanceTimersByTimeAsync(200);
+      await expect(thirdRequest).resolves.toBeNull();
+
+      const stockUpdate = service.updateWarehouseStock(123, {
+        chrtId: 99,
+        amount: 1,
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      const updatesBeforeBurstRefill = marketplaceApi.put.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(1_600);
+      await expect(stockUpdate).resolves.toEqual({ is_success: true });
+
+      expect(updatesBeforeBurstRefill).toBe(0);
+      expect(requestTimes[1]! - requestTimes[0]!).toBeGreaterThanOrEqual(200);
+      expect(requestTimes[2]! - requestTimes[1]!).toBeGreaterThanOrEqual(200);
+      expect(requestTimes[3]! - requestTimes[2]!).toBeGreaterThanOrEqual(1_800);
+      expect(logError).toHaveBeenCalledTimes(3);
+    } finally {
+      logError.mockRestore();
+    }
+  });
+
+  it('counts each HTTP 4XX response as ten requests toward the stock API minute limit', async () => {
+    const redisClient = createRedisClient();
+    const requestTimes: number[] = [];
+    const requestError = Object.assign(new Error('Bad Request'), {
+      isAxiosError: true,
+      response: { status: 400, data: {} },
+    });
+    marketplaceApi.post.mockImplementation(() => {
+      requestTimes.push(Date.now());
+      return throwError(() => requestError);
+    });
+    marketplaceApi.put.mockImplementation(() => {
+      requestTimes.push(Date.now());
+      return of({ data: {} });
+    });
+    const logError = vi.spyOn(Logger, 'error').mockImplementation(() => {});
+    const application = await createApplication(redisClient);
+
+    vi.useFakeTimers();
+    try {
+      const service = application.get(MarketplaceService);
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        const stockRequest = service.getStocks(123, [99]);
+        await vi.advanceTimersByTimeAsync(attempt === 0 ? 0 : 2_000);
+        await expect(stockRequest).resolves.toBeNull();
+      }
+
+      const stockUpdate = service.updateWarehouseStock(123, {
+        chrtId: 99,
+        amount: 1,
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      const updatesBeforeMinuteElapsed = marketplaceApi.put.mock.calls.length;
+
+      await vi.advanceTimersByTimeAsync(1_800);
+      await expect(stockUpdate).resolves.toEqual({ is_success: true });
+
+      expect(updatesBeforeMinuteElapsed).toBe(0);
+      expect(marketplaceApi.put).toHaveBeenCalledOnce();
+      expect(
+        requestTimes
+          .slice(1)
+          .every((time, index) => time - requestTimes[index] >= 200),
+      ).toBe(true);
+      expect(logError).toHaveBeenCalledTimes(30);
+    } finally {
+      logError.mockRestore();
+    }
+  });
+
   it('returns the unapplied negative amount after exhausting warehouse stock', async () => {
     const redisClient = createRedisClient();
     marketplaceApi.post.mockImplementation((url: string) => {
