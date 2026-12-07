@@ -4,6 +4,7 @@ import { AppController } from './app.controller.js';
 import { ContentModule } from './content/content.module.js';
 import { HttpClientsModule } from './http-clients/http-clients.module.js';
 import { MarketplaceModule } from './marketplace/marketplace.module.js';
+import { UpdateStatusModule } from './update-status/update-status.module.js';
 
 @Module({
   imports: [
@@ -11,6 +12,7 @@ import { MarketplaceModule } from './marketplace/marketplace.module.js';
     HttpClientsModule,
     ContentModule,
     MarketplaceModule,
+    UpdateStatusModule,
   ],
   controllers: [AppController],
 })
