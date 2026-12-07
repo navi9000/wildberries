@@ -180,9 +180,9 @@ describe('ContentService', () => {
 
     expect(result.diff).toEqual(
       expect.arrayContaining([
-        [501, 7],
-        [504, 8],
-        [503, 0],
+        { chrtId: 501, amount: 7 },
+        { chrtId: 504, amount: 8 },
+        { chrtId: 503, amount: 0 },
       ]),
     );
     expect(result.diff).toHaveLength(3);

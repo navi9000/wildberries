@@ -46,7 +46,7 @@ interface CachedListing {
 }
 
 interface StocksDiff {
-  diff: Array<[chrtID: number, inStock: number]>;
+  diff: Array<{ chrtId: number; amount: number }>;
   toAdd: string[];
   toRemove: string[];
 }
@@ -163,21 +163,21 @@ export class ContentService {
           throw new Error(`Listing not found for stock barcode ${skus}`);
         }
 
-        diff.push([chrtID, inStock]);
+        diff.push({ chrtId: chrtID, amount: inStock });
         toAdd.push(skus);
         continue;
       }
 
       const cached = parseCachedListing(skus, cachedValue);
       if (cached.inStock !== inStock) {
-        diff.push([cached.chrtID, inStock]);
+        diff.push({ chrtId: cached.chrtID, amount: inStock });
       }
     }
 
     for (const [sku, cachedValue] of Object.entries(cachedStocks)) {
       if (!currentSkus.has(sku)) {
         const cached = parseCachedListing(sku, cachedValue);
-        diff.push([cached.chrtID, 0]);
+        diff.push({ chrtId: cached.chrtID, amount: 0 });
         toRemove.push(sku);
       }
     }
