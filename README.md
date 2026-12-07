@@ -31,6 +31,28 @@
 $ pnpm install
 ```
 
+## Redis
+
+Start the local Redis container:
+
+```bash
+docker compose up -d redis
+```
+
+Redis is available at `127.0.0.1:6379`. Its data is stored in the `redis-data` Docker volume.
+
+Stop and remove the container with:
+
+```bash
+docker compose down
+```
+
+## Wildberries sandbox
+
+Set `WILDBERRIES_SANDBOX=true` in `.env` to enable sandbox pacing. This limits
+all Marketplace API requests to one request per second. Leave it unset or set it
+to `false` outside the sandbox.
+
 ## Compile and run the project
 
 ```bash

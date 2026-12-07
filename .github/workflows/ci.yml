@@ -20,9 +20,11 @@ concurrency:
 
 jobs:
   test:
-    name: test
+    name: tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    environment:
+      name: github-pages
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -42,6 +44,12 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run all tests
+        env:
+          WILDBERRIES_TOKEN: ${{ secrets.WILDBERRIES_TOKEN }}
+          CONTENT_API_ROOT: ${{ vars.CONTENT_API_ROOT }}
+          MARKETPLACE_API_ROOT: ${{ vars.MARKETPLACE_API_ROOT }}
+          COMMON_API_ROOT: ${{ vars.COMMON_API_ROOT }}
+          WILDBERRIES_SANDBOX: 'true'
         run: pnpm test && pnpm test:e2e
 
       - name: Build all apps
