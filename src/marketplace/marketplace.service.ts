@@ -14,6 +14,7 @@ import {
 
 const WAREHOUSES_ENDPOINT = '/api/v3/warehouses';
 const STOCKS_ENDPOINT = '/api/v3/stocks';
+const MAX_STOCK_CHRT_IDS_PER_REQUEST = 1_000;
 const INVENTORY_REQUEST_INTERVAL_MS = 200;
 const INVENTORY_REQUEST_BURST = 20;
 const INVENTORY_REQUEST_LIMIT_PER_MINUTE = 300;
@@ -71,19 +72,33 @@ export class MarketplaceService {
   ): Promise<WarehouseStock[] | null> {
     try {
       const url = `${STOCKS_ENDPOINT}/${warehouseId}`;
-      const body = { chrtIds };
-      const { data } = await this.withInventoryRateLimit(() =>
-        requestWithLogging({
-          method: 'POST',
-          url,
-          context: MarketplaceService.name,
-          request: () =>
-            firstValueFrom(
-              this.marketplaceApi.post<WarehouseStocksResponse>(url, body),
-            ),
-        }),
-      );
-      return data.stocks;
+      const stocks: WarehouseStock[] = [];
+      for (
+        let offset = 0;
+        offset < chrtIds.length;
+        offset += MAX_STOCK_CHRT_IDS_PER_REQUEST
+      ) {
+        const body = {
+          chrtIds: chrtIds.slice(
+            offset,
+            offset + MAX_STOCK_CHRT_IDS_PER_REQUEST,
+          ),
+        };
+        const { data } = await this.withInventoryRateLimit(() =>
+          requestWithLogging({
+            method: 'POST',
+            url,
+            context: MarketplaceService.name,
+            request: () =>
+              firstValueFrom(
+                this.marketplaceApi.post<WarehouseStocksResponse>(url, body),
+              ),
+          }),
+        );
+        stocks.push(...data.stocks);
+      }
+
+      return stocks;
     } catch (error) {
       if (error instanceof Error) {
         Logger.error(

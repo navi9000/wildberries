@@ -295,6 +295,59 @@ describe('Marketplace stocks update (e2e)', () => {
     }
   });
 
+  it('batches stock lookups so no POST contains more than 1000 chrtIds', async () => {
+    const redisClient = createRedisClient();
+    const rejectedBatchSizes: number[] = [];
+    marketplaceApi.get.mockReturnValue(of({ data: [{ id: 123 }] }));
+    marketplaceApi.post.mockImplementation(
+      (_url: string, body: { chrtIds: number[] }) => {
+        if (body.chrtIds.length > 1_000) {
+          rejectedBatchSizes.push(body.chrtIds.length);
+          return throwError(
+            () =>
+              Object.assign(new Error('Too many chrtIds'), {
+                isAxiosError: true,
+                response: { status: 400, data: {} },
+              }),
+          );
+        }
+
+        return of({
+          data: {
+            stocks: body.chrtIds.map((chrtId) => ({ chrtId, amount: 0 })),
+          },
+        });
+      },
+    );
+    const diff = Array.from({ length: 1_001 }, (_, index) => ({
+      chrtId: index + 1,
+      amount: 1,
+      amountDiff: 1,
+    }));
+    const application = await createApplication(redisClient);
+
+    vi.useFakeTimers();
+    try {
+      const updatePromise = application
+        .get(MarketplaceService)
+        .updateStocks(diff);
+      await vi.runAllTimersAsync();
+
+      expect(rejectedBatchSizes).toHaveLength(0);
+      expect(marketplaceApi.post.mock.calls.map(([, body]) => body.chrtIds.length))
+        .toEqual([1_000, 1]);
+      const requestedChrtIds = marketplaceApi.post.mock.calls.flatMap(
+        ([, body]) => body.chrtIds,
+      );
+      expect(requestedChrtIds).toHaveLength(1_001);
+      expect(new Set(requestedChrtIds).size).toBe(1_001);
+      await expect(updatePromise).resolves.toEqual([]);
+      expect(marketplaceApi.put).toHaveBeenCalledTimes(1_001);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('honors Retry-After before sending another stock request after HTTP 429', async () => {
     const redisClient = createRedisClient();
     const requestTimes: number[] = [];
