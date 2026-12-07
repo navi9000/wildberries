@@ -12,7 +12,7 @@ import { BadRequestException } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { of } from 'rxjs';
 import { CONTENT_API } from '../http-clients/http-clients.module.js';
-import { ContentService } from './content.service.js';
+import { ContentService, StocksDiff } from './content.service.js';
 import { LISTINGS_CACHE_KEY, LISTINGS_REDIS } from './listings-cache.js';
 
 const stocksCsv = [
@@ -43,8 +43,14 @@ describe('ContentService', () => {
   const contentClient = {
     post: vi.fn(),
   };
+  const redisTransaction = {
+    hSet: vi.fn(),
+    hDel: vi.fn(),
+    exec: vi.fn(),
+  };
   const listingsRedis = {
     hGetAll: vi.fn<(key: string) => Promise<Record<string, string>>>(),
+    multi: vi.fn(() => redisTransaction),
   };
 
   beforeEach(async () => {
@@ -52,6 +58,14 @@ describe('ContentService', () => {
     contentClient.post.mockReturnValue(of(cardsResponse));
     listingsRedis.hGetAll.mockReset();
     listingsRedis.hGetAll.mockResolvedValue({});
+    listingsRedis.multi.mockReset();
+    listingsRedis.multi.mockReturnValue(redisTransaction);
+    redisTransaction.hSet.mockReset();
+    redisTransaction.hSet.mockReturnValue(redisTransaction);
+    redisTransaction.hDel.mockReset();
+    redisTransaction.hDel.mockReturnValue(redisTransaction);
+    redisTransaction.exec.mockReset();
+    redisTransaction.exec.mockResolvedValue([]);
     readFileMock.mockReset();
     readFileMock.mockResolvedValue(stocksCsv);
 
@@ -190,6 +204,65 @@ describe('ContentService', () => {
     expect(result.toRemove).toEqual(['removed-sku']);
     expect(listingsRedis.hGetAll).toHaveBeenCalledWith(LISTINGS_CACHE_KEY);
     expect(contentClient.post).toHaveBeenCalledOnce();
+  });
+
+  it('adds and removes stock entries in one Redis transaction', async () => {
+    const toAdd: StocksDiff['toAdd'] = [
+      { 'new-sku': { chrtID: 504, inStock: 8 } },
+      { 'another-new-sku': { chrtID: 505, inStock: 12 } },
+    ];
+    const toRemove = ['removed-sku', 'another-removed-sku'];
+    const operations: string[] = [];
+    listingsRedis.multi.mockImplementation(() => {
+      operations.push('multi');
+      return redisTransaction;
+    });
+    redisTransaction.hSet.mockImplementation(() => {
+      operations.push('hSet');
+      return redisTransaction;
+    });
+    redisTransaction.hDel.mockImplementation(() => {
+      operations.push('hDel');
+      return redisTransaction;
+    });
+
+    let finishExec: () => void = () => {};
+    const execCompletion = new Promise<void>((resolve) => {
+      finishExec = resolve;
+    });
+    redisTransaction.exec.mockImplementation(async () => {
+      operations.push('exec');
+      await execCompletion;
+      return [];
+    });
+
+    let completed = false;
+    const operation = app
+      .get(ContentService)
+      .updateStocksInRedis(toAdd, toRemove)
+      .then(
+        () => {
+          completed = true;
+        },
+        (error: unknown) => error,
+      );
+
+    expect(operations).toEqual(['multi', 'hSet', 'hDel', 'exec']);
+    expect(completed).toBe(false);
+    expect(redisTransaction.hSet).toHaveBeenCalledWith(LISTINGS_CACHE_KEY, {
+      'new-sku': JSON.stringify({ chrtID: 504, inStock: 8 }),
+      'another-new-sku': JSON.stringify({ chrtID: 505, inStock: 12 }),
+    });
+    expect(redisTransaction.hDel).toHaveBeenCalledWith(
+      LISTINGS_CACHE_KEY,
+      toRemove,
+    );
+
+    finishExec();
+    await operation;
+
+    expect(completed).toBe(true);
+    expect(listingsRedis.multi).toHaveBeenCalledOnce();
   });
 
   it('spaces paginated Content API requests by at least 600 ms', async () => {

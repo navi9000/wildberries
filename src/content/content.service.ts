@@ -45,7 +45,7 @@ interface CachedListing {
   inStock: number;
 }
 
-interface StocksDiff {
+export interface StocksDiff {
   diff: Array<{ chrtId: number; amount: number }>;
   toAdd: Array<Record<string, { chrtID: number; inStock: number }>>;
   toRemove: string[];
@@ -92,7 +92,7 @@ export class ContentService {
   constructor(
     @Inject(CONTENT_API) private readonly contentApi: HttpService,
     @Inject(LISTINGS_REDIS)
-    private readonly listingsRedis: Pick<RedisClientType, 'hGetAll'>,
+    private readonly listingsRedis: Pick<RedisClientType, 'hGetAll' | 'multi'>,
   ) {}
 
   async getStocks(): Promise<StockItem[]> {
@@ -184,6 +184,33 @@ export class ContentService {
     }
 
     return { diff, toAdd, toRemove };
+  }
+
+  async updateStocksInRedis(
+    toAdd: StocksDiff['toAdd'],
+    toRemove: StocksDiff['toRemove'],
+  ): Promise<void> {
+    const listings = Object.fromEntries(
+      toAdd.flatMap((entry) =>
+        Object.entries(entry).map(([sku, listing]) => [
+          sku,
+          JSON.stringify(listing),
+        ]),
+      ),
+    );
+
+    if (Object.keys(listings).length === 0 && toRemove.length === 0) {
+      return;
+    }
+
+    const transaction = this.listingsRedis.multi();
+    if (Object.keys(listings).length > 0) {
+      transaction.hSet(LISTINGS_CACHE_KEY, listings);
+    }
+    if (toRemove.length > 0) {
+      transaction.hDel(LISTINGS_CACHE_KEY, toRemove);
+    }
+    await transaction.exec();
   }
 
   async getListings(cursor?: ListingsCursor): Promise<Record<string, number>> {
