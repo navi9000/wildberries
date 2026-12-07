@@ -1,7 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { HttpService } from '@nestjs/axios';
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import type { RedisClientType } from 'redis';
 import { firstValueFrom } from 'rxjs';
 import { CONTENT_API } from '../http-clients/http-clients.module.js';
@@ -162,7 +167,11 @@ export class ContentService {
       if (cachedValue === undefined) {
         const chrtID = listings[skus];
         if (chrtID === undefined) {
-          throw new Error(`Listing not found for stock barcode ${skus}`);
+          Logger.warn(
+            `Skipping stock barcode ${skus}: listing not found`,
+            ContentService.name,
+          );
+          continue;
         }
 
         diff.push({ chrtId: chrtID, amount: inStock, amountDiff: inStock });

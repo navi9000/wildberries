@@ -206,6 +206,38 @@ describe('ContentService', () => {
     expect(contentClient.post).toHaveBeenCalledOnce();
   });
 
+  it('skips barcodes missing from listings and continues processing mapped stocks', async () => {
+    readFileMock.mockResolvedValue(
+      [
+        'баркод;остаток',
+        'changed-sku;7',
+        'missing-listing-sku;9',
+        'new-sku;8',
+      ].join('\n'),
+    );
+    listingsRedis.hGetAll.mockResolvedValue({
+      'changed-sku': JSON.stringify({ chrtID: 501, inStock: 2 }),
+    });
+    contentClient.post.mockReturnValueOnce(
+      of({
+        data: {
+          cards: [{ sizes: [{ chrtID: 504, skus: ['new-sku'] }] }],
+        },
+      }),
+    );
+
+    const result = await app.get(ContentService).getStocksDiff();
+
+    expect(result).toEqual({
+      diff: [
+        { chrtId: 501, amount: 7, amountDiff: 5 },
+        { chrtId: 504, amount: 8, amountDiff: 8 },
+      ],
+      toAdd: [{ 'new-sku': { chrtID: 504, inStock: 8 } }],
+      toRemove: [],
+    });
+  });
+
   it('adds and removes stock entries in one Redis transaction', async () => {
     const toAdd: StocksDiff['toAdd'] = [
       { 'new-sku': { chrtID: 504, inStock: 8 } },
