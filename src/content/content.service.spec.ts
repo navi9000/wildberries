@@ -120,6 +120,20 @@ describe('ContentService', () => {
     expect(contentClient.post).not.toHaveBeenCalled();
   });
 
+  it('returns an empty list when csv/stocks.csv is not found', async () => {
+    readFileMock.mockRejectedValue(
+      Object.assign(new Error('File not found'), { code: 'ENOENT' }),
+    );
+
+    await expect(app.get(ContentService).getStocks()).resolves.toEqual([]);
+  });
+
+  it('returns an empty list when csv/stocks.csv is empty', async () => {
+    readFileMock.mockResolvedValue('');
+
+    await expect(app.get(ContentService).getStocks()).resolves.toEqual([]);
+  });
+
   it('uses zero when a CSV row has an empty stock column', async () => {
     readFileMock.mockResolvedValue('баркод;остаток\nempty-stock-sku;');
     const stocks = await app.get(ContentService).getStocks();

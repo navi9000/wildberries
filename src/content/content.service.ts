@@ -57,11 +57,27 @@ export class ContentService {
   constructor(@Inject(CONTENT_API) private readonly contentApi: HttpService) {}
 
   async getStocks(): Promise<StockItem[]> {
-    const csv = await readFile(
-      resolve(process.cwd(), 'csv', 'stocks.csv'),
-      'utf8',
-    );
-    const [header, ...rows] = csv.replace(/^\uFEFF/, '').split(/\r?\n/);
+    let csv: string;
+    try {
+      csv = await readFile(resolve(process.cwd(), 'csv', 'stocks.csv'), 'utf8');
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'ENOENT'
+      ) {
+        return [];
+      }
+
+      throw error;
+    }
+
+    const contents = csv.replace(/^\uFEFF/, '');
+    if (contents.trim() === '') {
+      return [];
+    }
+
+    const [header, ...rows] = contents.split(/\r?\n/);
     if (header?.trim() !== 'баркод;остаток') {
       throw new Error('Invalid stock CSV header');
     }
