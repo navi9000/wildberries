@@ -11,11 +11,13 @@ describe('MarketplaceService', () => {
   const marketplaceApi = {
     get: vi.fn(),
     post: vi.fn(),
+    put: vi.fn(),
   };
 
   beforeEach(async () => {
     marketplaceApi.get.mockReset();
     marketplaceApi.post.mockReset();
+    marketplaceApi.put.mockReset();
     marketplaceApi.get.mockReturnValue(
       of({
         data: [
@@ -34,6 +36,7 @@ describe('MarketplaceService', () => {
         },
       }),
     );
+    marketplaceApi.put.mockReturnValue(of({ data: {} }));
 
     app = await Test.createTestingModule({
       imports: [
@@ -95,6 +98,37 @@ describe('MarketplaceService', () => {
       await expect(
         app.get(MarketplaceService).getStocks(789, [12345]),
       ).resolves.toBeNull();
+      expect(logError).toHaveBeenCalled();
+    } finally {
+      logError.mockRestore();
+    }
+  });
+
+  it('updates stock in the selected warehouse', async () => {
+    const warehouseId = 789;
+    const stock = { chrtId: 12345, amount: 4 };
+
+    await expect(
+      app.get(MarketplaceService).updateWarehouseStock(warehouseId, stock),
+    ).resolves.toEqual({ is_success: true });
+    expect(marketplaceApi.put).toHaveBeenCalledOnce();
+    expect(marketplaceApi.put).toHaveBeenCalledWith(
+      `/api/v3/stocks/${warehouseId}`,
+      { stocks: [stock] },
+    );
+  });
+
+  it('logs and returns a failure result when the stock update fails', async () => {
+    const requestError = new Error('Marketplace API unavailable');
+    const logError = vi.spyOn(Logger, 'error').mockImplementation(() => {});
+    marketplaceApi.put.mockReturnValue(throwError(() => requestError));
+
+    try {
+      await expect(
+        app
+          .get(MarketplaceService)
+          .updateWarehouseStock(789, { chrtId: 12345, amount: 4 }),
+      ).resolves.toEqual({ is_success: false });
       expect(logError).toHaveBeenCalled();
     } finally {
       logError.mockRestore();

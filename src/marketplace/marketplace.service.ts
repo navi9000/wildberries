@@ -59,4 +59,31 @@ export class MarketplaceService {
       return null;
     }
   }
+
+  async updateWarehouseStock(
+    warehouseId: number,
+    stock: WarehouseStock,
+  ): Promise<{ is_success: boolean }> {
+    try {
+      await firstValueFrom(
+        this.marketplaceApi.put(`${STOCKS_ENDPOINT}/${warehouseId}`, {
+          stocks: [stock],
+        }),
+      );
+      return { is_success: true };
+    } catch (error) {
+      if (error instanceof Error) {
+        Logger.error(
+          `Failed to update stock for warehouse ${warehouseId}: ${error.message}`,
+          error.stack,
+        );
+      } else {
+        Logger.error(
+          `Failed to update stock for warehouse ${warehouseId}: ${String(error)}`,
+        );
+      }
+
+      return { is_success: false };
+    }
+  }
 }
