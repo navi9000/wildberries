@@ -186,7 +186,7 @@ describe('ContentService', () => {
       ]),
     );
     expect(result.diff).toHaveLength(3);
-    expect(result.toAdd).toEqual(['new-sku']);
+    expect(result.toAdd).toEqual([{ 'new-sku': { chrtID: 504, inStock: 8 } }]);
     expect(result.toRemove).toEqual(['removed-sku']);
     expect(listingsRedis.hGetAll).toHaveBeenCalledWith(LISTINGS_CACHE_KEY);
     expect(contentClient.post).toHaveBeenCalledOnce();

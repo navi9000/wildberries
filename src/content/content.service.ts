@@ -47,7 +47,7 @@ interface CachedListing {
 
 interface StocksDiff {
   diff: Array<{ chrtId: number; amount: number }>;
-  toAdd: string[];
+  toAdd: Array<Record<string, { chrtID: number; inStock: number }>>;
   toRemove: string[];
 }
 
@@ -152,7 +152,8 @@ export class ContentService {
     const listings = newStocks.length > 0 ? await this.getAllListings() : {};
 
     const diff: StocksDiff['diff'] = [];
-    const toAdd: string[] = [];
+    const toAdd: Array<Record<string, { chrtID: number; inStock: number }>> =
+      [];
     const toRemove: string[] = [];
 
     for (const { skus, inStock } of stocks) {
@@ -164,7 +165,7 @@ export class ContentService {
         }
 
         diff.push({ chrtId: chrtID, amount: inStock });
-        toAdd.push(skus);
+        toAdd.push({ [skus]: { chrtID, inStock } });
         continue;
       }
 
