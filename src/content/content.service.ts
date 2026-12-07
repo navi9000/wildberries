@@ -2,8 +2,13 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { HttpService } from '@nestjs/axios';
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import type { RedisClientType } from 'redis';
 import { firstValueFrom } from 'rxjs';
 import { CONTENT_API } from '../http-clients/http-clients.module.js';
+import {
+  LISTINGS_CACHE_KEY,
+  LISTINGS_REDIS,
+} from './listings-cache.constants.js';
 
 const CARDS_LIST_ENDPOINT = '/content/v2/get/cards/list';
 const DEFAULT_CURSOR_LIMIT = 100;
@@ -35,6 +40,17 @@ interface StockItem {
   inStock: number;
 }
 
+interface CachedListing {
+  chrtID: number;
+  inStock: number;
+}
+
+interface StocksDiff {
+  diff: Array<[chrtID: number, inStock: number]>;
+  toAdd: string[];
+  toRemove: string[];
+}
+
 function isListingsCursor(cursor: unknown): cursor is ListingsCursor {
   if (typeof cursor !== 'object' || cursor === null || Array.isArray(cursor)) {
     return false;
@@ -52,9 +68,32 @@ function isListingsCursor(cursor: unknown): cursor is ListingsCursor {
   );
 }
 
+function parseCachedListing(sku: string, value: string): CachedListing {
+  const parsed: unknown = JSON.parse(value);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`Invalid cached listing for barcode ${sku}`);
+  }
+
+  const listing = parsed as Record<string, unknown>;
+  if (
+    typeof listing.chrtID !== 'number' ||
+    !Number.isInteger(listing.chrtID) ||
+    typeof listing.inStock !== 'number' ||
+    !Number.isFinite(listing.inStock)
+  ) {
+    throw new Error(`Invalid cached listing for barcode ${sku}`);
+  }
+
+  return { chrtID: listing.chrtID, inStock: listing.inStock };
+}
+
 @Injectable()
 export class ContentService {
-  constructor(@Inject(CONTENT_API) private readonly contentApi: HttpService) {}
+  constructor(
+    @Inject(CONTENT_API) private readonly contentApi: HttpService,
+    @Inject(LISTINGS_REDIS)
+    private readonly listingsRedis: Pick<RedisClientType, 'hGetAll'>,
+  ) {}
 
   async getStocks(): Promise<StockItem[]> {
     let csv: string;
@@ -101,6 +140,49 @@ export class ContentService {
 
       return [{ skus, inStock }];
     });
+  }
+
+  async getStocksDiff(): Promise<StocksDiff> {
+    const stocks = await this.getStocks();
+    const cachedStocks = await this.listingsRedis.hGetAll(LISTINGS_CACHE_KEY);
+    const currentSkus = new Set(stocks.map(({ skus }) => skus));
+    const newStocks = stocks.filter(
+      ({ skus }) => !Object.prototype.hasOwnProperty.call(cachedStocks, skus),
+    );
+    const listings = newStocks.length > 0 ? await this.getAllListings() : {};
+
+    const diff: StocksDiff['diff'] = [];
+    const toAdd: string[] = [];
+    const toRemove: string[] = [];
+
+    for (const { skus, inStock } of stocks) {
+      const cachedValue = cachedStocks[skus];
+      if (cachedValue === undefined) {
+        const chrtID = listings[skus];
+        if (chrtID === undefined) {
+          throw new Error(`Listing not found for stock barcode ${skus}`);
+        }
+
+        diff.push([chrtID, inStock]);
+        toAdd.push(skus);
+        continue;
+      }
+
+      const cached = parseCachedListing(skus, cachedValue);
+      if (cached.inStock !== inStock) {
+        diff.push([cached.chrtID, inStock]);
+      }
+    }
+
+    for (const [sku, cachedValue] of Object.entries(cachedStocks)) {
+      if (!currentSkus.has(sku)) {
+        const cached = parseCachedListing(sku, cachedValue);
+        diff.push([cached.chrtID, 0]);
+        toRemove.push(sku);
+      }
+    }
+
+    return { diff, toAdd, toRemove };
   }
 
   async getListings(cursor?: ListingsCursor): Promise<Record<string, number>> {

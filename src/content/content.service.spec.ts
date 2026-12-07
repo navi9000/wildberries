@@ -13,6 +13,7 @@ import { Test, type TestingModule } from '@nestjs/testing';
 import { of } from 'rxjs';
 import { CONTENT_API } from '../http-clients/http-clients.module.js';
 import { ContentService } from './content.service.js';
+import { LISTINGS_CACHE_KEY, LISTINGS_REDIS } from './listings-cache.js';
 
 const stocksCsv = [
   'баркод;остаток',
@@ -42,10 +43,15 @@ describe('ContentService', () => {
   const contentClient = {
     post: vi.fn(),
   };
+  const listingsRedis = {
+    hGetAll: vi.fn<(key: string) => Promise<Record<string, string>>>(),
+  };
 
   beforeEach(async () => {
     contentClient.post.mockReset();
     contentClient.post.mockReturnValue(of(cardsResponse));
+    listingsRedis.hGetAll.mockReset();
+    listingsRedis.hGetAll.mockResolvedValue({});
     readFileMock.mockReset();
     readFileMock.mockResolvedValue(stocksCsv);
 
@@ -53,6 +59,7 @@ describe('ContentService', () => {
       providers: [
         ContentService,
         { provide: CONTENT_API, useValue: contentClient },
+        { provide: LISTINGS_REDIS, useValue: listingsRedis },
       ],
     }).compile();
   });
@@ -148,6 +155,41 @@ describe('ContentService', () => {
     const stocks = await app.get(ContentService).getStocks();
 
     expect(stocks).toEqual([{ skus: 'non-numeric-stock-sku', inStock: 0 }]);
+  });
+
+  it('returns stock changes, new barcodes, and removed barcodes against Redis', async () => {
+    readFileMock.mockResolvedValue(
+      ['баркод;остаток', 'changed-sku;7', 'unchanged-sku;3', 'new-sku;8'].join(
+        '\n',
+      ),
+    );
+    listingsRedis.hGetAll.mockResolvedValue({
+      'changed-sku': JSON.stringify({ chrtID: 501, inStock: 2 }),
+      'unchanged-sku': JSON.stringify({ chrtID: 502, inStock: 3 }),
+      'removed-sku': JSON.stringify({ chrtID: 503, inStock: 4 }),
+    });
+    contentClient.post.mockReturnValueOnce(
+      of({
+        data: {
+          cards: [{ sizes: [{ chrtID: 504, skus: ['new-sku'] }] }],
+        },
+      }),
+    );
+
+    const result = await app.get(ContentService).getStocksDiff();
+
+    expect(result.diff).toEqual(
+      expect.arrayContaining([
+        [501, 7],
+        [504, 8],
+        [503, 0],
+      ]),
+    );
+    expect(result.diff).toHaveLength(3);
+    expect(result.toAdd).toEqual(['new-sku']);
+    expect(result.toRemove).toEqual(['removed-sku']);
+    expect(listingsRedis.hGetAll).toHaveBeenCalledWith(LISTINGS_CACHE_KEY);
+    expect(contentClient.post).toHaveBeenCalledOnce();
   });
 
   it('spaces paginated Content API requests by at least 600 ms', async () => {

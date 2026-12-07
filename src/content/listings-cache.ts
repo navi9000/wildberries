@@ -9,10 +9,16 @@ import {
 import { ConfigService } from '@nestjs/config';
 import type { FactoryProvider } from '@nestjs/common';
 import { createClient, type RedisClientType } from 'redis';
+import {
+  LISTINGS_CACHE_KEY,
+  LISTINGS_REDIS,
+} from './listings-cache.constants.js';
 import { ContentService } from './content.service.js';
 
-export const LISTINGS_REDIS = 'LISTINGS_REDIS';
-export const LISTINGS_CACHE_KEY = 'wildberries:listings:sku-to-chrt-id';
+export {
+  LISTINGS_CACHE_KEY,
+  LISTINGS_REDIS,
+} from './listings-cache.constants.js';
 
 export const listingsRedisProvider: FactoryProvider<RedisClientType> = {
   provide: LISTINGS_REDIS,
