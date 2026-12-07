@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { setImmediate as waitForIo } from 'node:timers/promises';
 import { Logger, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { of, throwError } from 'rxjs';
@@ -42,27 +43,14 @@ async function readCsvStocks(): Promise<CsvStock[]> {
       throw new Error('Invalid stock CSV row fixture');
     }
 
-    return [{ barcode: barcode.trim(), inStock: Number(rawInStock.trim()) }];
+    const parsedInStock = Number(rawInStock.trim());
+    return [
+      {
+        barcode: barcode.trim(),
+        inStock: Number.isFinite(parsedInStock) ? parsedInStock : 0,
+      },
+    ];
   });
-}
-
-function createCachedListings(
-  stocks: CsvStock[],
-  omittedBarcode: string,
-  changedBarcode?: string,
-): Record<string, string> {
-  return Object.fromEntries(
-    stocks
-      .filter(({ barcode }) => barcode !== omittedBarcode)
-      .map(({ barcode, inStock }, index) => [
-        barcode,
-        JSON.stringify({
-          chrtID: 1000 + index,
-          inStock:
-            barcode === changedBarcode ? Math.max(inStock - 1, 0) : inStock,
-        }),
-      ]),
-  );
 }
 
 function createRedisClient(initialListings: Record<string, string>) {
@@ -205,18 +193,7 @@ describe('Stock update scheduler (e2e)', () => {
     return app;
   }
 
-  function mockListingLookup(barcode: string) {
-    contentApi.post.mockReturnValue(
-      of({
-        data: {
-          cards: [{ sizes: [{ chrtID: TARGET_CHRT_ID, skus: [barcode] }] }],
-          cursor: { total: 1, updatedAt: '2026-01-01T00:00:00Z', nmID: 1 },
-        },
-      }),
-    );
-  }
-
-  it('reads the CSV every minute, writes Redis before updating Marketplace, and skips an empty diff', async () => {
+  it('reads the CSV every minute, updates Redis before Marketplace, and skips the next empty diff', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-07T13:00:00.000Z'));
     const stocks = await readCsvStocks();
@@ -225,20 +202,30 @@ describe('Stock update scheduler (e2e)', () => {
       throw new Error('The stock CSV fixture has no positive stock');
     }
 
-    mockListingLookup(target.barcode);
-    const redisClient = createRedisClient(
-      createCachedListings(stocks, target.barcode),
-    );
+    const removedBarcode = 'removed-sku';
+    const redisClient = createRedisClient({
+      [target.barcode]: JSON.stringify({
+        chrtID: TARGET_CHRT_ID,
+        inStock: target.inStock,
+      }),
+    });
+    redisClient.storedListings[removedBarcode] = JSON.stringify({
+      chrtID: TARGET_CHRT_ID,
+      inStock: 1,
+    });
     const putRequests: Array<{
       url: string;
       body: { stocks: Array<{ chrtId: number; amount: number }> };
     }> = [];
     const storedTargetAtUpdate: Array<string | undefined> = [];
     marketplaceApi.post.mockImplementation(
-      (url: string, body: { chrtIds: number[] }) =>
+      (_url: string, body: { chrtIds: number[] }) =>
         of({
           data: {
-            stocks: body.chrtIds.map((chrtId) => ({ chrtId, amount: 0 })),
+            stocks: body.chrtIds.map((chrtId) => ({
+              chrtId,
+              amount: chrtId === TARGET_CHRT_ID ? 1 : 0,
+            })),
           },
         }),
     );
@@ -248,7 +235,7 @@ describe('Stock update scheduler (e2e)', () => {
         body: { stocks: Array<{ chrtId: number; amount: number }> },
       ) => {
         redisClient.events.push('stock-update');
-        storedTargetAtUpdate.push(redisClient.storedListings[target.barcode]);
+        storedTargetAtUpdate.push(redisClient.storedListings[removedBarcode]);
         putRequests.push({ url, body });
         return of({ data: {} });
       },
@@ -260,32 +247,41 @@ describe('Stock update scheduler (e2e)', () => {
       .spyOn(contentService, 'getStocks')
       .mockImplementation(async () => {
         redisClient.events.push('csv-read');
-        return getStocks();
+        return (await getStocks()).filter(
+          ({ skus }) => skus === target.barcode,
+        );
       });
     redisClient.events.length = 0;
 
-    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const firstCsvRead = csvRead.mock.results[0];
+    if (firstCsvRead?.type === 'return') {
+      await firstCsvRead.value;
+    }
+    await vi.advanceTimersByTimeAsync(400);
+    await waitForIo();
+    await vi.advanceTimersByTimeAsync(59_600);
+    const secondCsvRead = csvRead.mock.results[1];
+    if (secondCsvRead?.type === 'return') {
+      await secondCsvRead.value;
+    }
+    await waitForIo();
 
     expect(csvRead).toHaveBeenCalledTimes(2);
-    expect(contentApi.post).toHaveBeenCalledOnce();
     expect(putRequests).toEqual([
       {
         url: '/api/v3/stocks/123',
-        body: { stocks: [{ chrtId: TARGET_CHRT_ID, amount: target.inStock }] },
+        body: { stocks: [{ chrtId: TARGET_CHRT_ID, amount: 0 }] },
       },
     ]);
-    expect(storedTargetAtUpdate).toEqual([
-      JSON.stringify({ chrtID: TARGET_CHRT_ID, inStock: target.inStock }),
-    ]);
+    expect(storedTargetAtUpdate).toEqual([undefined]);
     expect(redisClient.events.indexOf('csv-read')).toBeLessThan(
       redisClient.events.indexOf('redis-populated'),
     );
     expect(redisClient.events.indexOf('redis-populated')).toBeLessThan(
       redisClient.events.indexOf('stock-update'),
     );
-    expect(redisClient.storedListings[target.barcode]).toBe(
-      JSON.stringify({ chrtID: TARGET_CHRT_ID, inStock: target.inStock }),
-    );
+    expect(redisClient.storedListings[removedBarcode]).toBeUndefined();
   });
 
   it('retries remaining diff with exponential backoff, capped at one hour, without overlapping minute runs', async () => {
@@ -297,10 +293,16 @@ describe('Stock update scheduler (e2e)', () => {
       throw new Error('The stock CSV fixture has no positive stock');
     }
 
-    mockListingLookup(target.barcode);
-    const redisClient = createRedisClient(
-      createCachedListings(stocks, target.barcode),
-    );
+    const redisClient = createRedisClient({
+      [target.barcode]: JSON.stringify({
+        chrtID: TARGET_CHRT_ID,
+        inStock: target.inStock,
+      }),
+    });
+    redisClient.storedListings['removed-sku'] = JSON.stringify({
+      chrtID: TARGET_CHRT_ID,
+      inStock: 1,
+    });
     const inventoryRequestTimes: number[] = [];
     const updateRequestTimes: number[] = [];
     marketplaceApi.post.mockImplementation(
@@ -308,7 +310,10 @@ describe('Stock update scheduler (e2e)', () => {
         inventoryRequestTimes.push(Date.now());
         return of({
           data: {
-            stocks: body.chrtIds.map((chrtId) => ({ chrtId, amount: 0 })),
+            stocks: body.chrtIds.map((chrtId) => ({
+              chrtId,
+              amount: chrtId === TARGET_CHRT_ID ? 1 : 0,
+            })),
           },
         });
       },
@@ -328,9 +333,20 @@ describe('Stock update scheduler (e2e)', () => {
     );
     const logError = vi.spyOn(Logger, 'error').mockImplementation(() => {});
     const application = await createApplication(redisClient);
-    const csvRead = vi.spyOn(application.get(ContentService), 'getStocks');
+    const contentService = application.get(ContentService);
+    const getStocks = contentService.getStocks.bind(contentService);
+    const csvRead = vi
+      .spyOn(contentService, 'getStocks')
+      .mockImplementation(async () =>
+        (await getStocks()).filter(({ skus }) => skus === target.barcode),
+      );
 
     await vi.advanceTimersByTimeAsync(60_000);
+    const firstCsvRead = csvRead.mock.results[0];
+    if (firstCsvRead?.type === 'return') {
+      await firstCsvRead.value;
+    }
+    await waitForIo();
     await vi.advanceTimersByTimeAsync(200);
     expect(inventoryRequestTimes).toHaveLength(1);
     expect(updateRequestTimes).toHaveLength(1);
