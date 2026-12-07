@@ -10,6 +10,7 @@ import {
   MARKETPLACE_API,
 } from '../src/http-clients/http-clients.module.js';
 import { LISTINGS_REDIS } from '../src/content/listings-cache.js';
+import { MarketplaceService } from '../src/marketplace/marketplace.service.js';
 
 const clients = [
   { token: CONTENT_API, env: 'CONTENT_API_ROOT' },
@@ -46,7 +47,11 @@ describe('External HTTP clients (e2e)', () => {
         connect: async () => undefined,
         hGetAll: async () => ({ '0123456789012': '101' }),
         hSet: async () => 1,
+        del: async () => 0,
+        sAdd: async () => 0,
       })
+      .overrideProvider(MarketplaceService)
+      .useValue({ getWarehouses: async () => [] })
       .compile();
     app = moduleFixture.createNestApplication();
     await app.init();

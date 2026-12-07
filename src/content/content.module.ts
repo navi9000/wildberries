@@ -6,6 +6,7 @@ import {
   ListingsCacheInitializer,
   ListingsRedisLifecycle,
   listingsRedisProvider,
+  LISTINGS_REDIS,
 } from './listings-cache.js';
 
 @Module({
@@ -17,6 +18,6 @@ import {
     ListingsRedisLifecycle,
     ListingsCacheInitializer,
   ],
-  exports: [ContentService],
+  exports: [ContentService, LISTINGS_REDIS],
 })
 export class ContentModule {}
