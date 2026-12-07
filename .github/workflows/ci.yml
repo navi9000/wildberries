@@ -43,7 +43,7 @@ jobs:
 
       - name: Run all tests
         env:
-          WILDBERRIES_TOKEN: ${{ vars.WILDBERRIES_TOKEN }}
+          WILDBERRIES_TOKEN: ${{ secrets.WILDBERRIES_TOKEN }}
           CONTENT_API_ROOT: ${{ vars.CONTENT_API_ROOT }}
           MARKETPLACE_API_ROOT: ${{ vars.MARKETPLACE_API_ROOT }}
           COMMON_API_ROOT: ${{ vars.COMMON_API_ROOT }}
