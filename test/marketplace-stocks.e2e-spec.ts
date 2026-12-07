@@ -84,6 +84,7 @@ function readUpdateStatus(values: Map<string, string>) {
 
 describe('Marketplace stocks update (e2e)', () => {
   let app: INestApplication | undefined;
+  let originalSandboxSetting: string | undefined;
   const marketplaceApi = {
     get: vi.fn(),
     post: vi.fn(),
@@ -94,6 +95,8 @@ describe('Marketplace stocks update (e2e)', () => {
   };
 
   beforeEach(() => {
+    originalSandboxSetting = process.env.WILDBERRIES_SANDBOX;
+    process.env.WILDBERRIES_SANDBOX = 'false';
     marketplaceApi.get.mockReset();
     marketplaceApi.post.mockReset();
     marketplaceApi.put.mockReset();
@@ -118,6 +121,11 @@ describe('Marketplace stocks update (e2e)', () => {
     vi.restoreAllMocks();
     await app?.close();
     app = undefined;
+    if (originalSandboxSetting === undefined) {
+      delete process.env.WILDBERRIES_SANDBOX;
+    } else {
+      process.env.WILDBERRIES_SANDBOX = originalSandboxSetting;
+    }
   });
 
   async function createApplication(
@@ -227,6 +235,60 @@ describe('Marketplace stocks update (e2e)', () => {
     }
   });
 
+  it('limits all Marketplace methods to one request per second in sandbox mode', async () => {
+    const previousSandboxSetting = process.env.WILDBERRIES_SANDBOX;
+    process.env.WILDBERRIES_SANDBOX = 'true';
+    const redisClient = createRedisClient();
+    const requestTimes: number[] = [];
+    marketplaceApi.get.mockImplementation(() => {
+      requestTimes.push(Date.now());
+      return of({ data: [{ id: 123 }] });
+    });
+    marketplaceApi.post.mockImplementation(() => {
+      requestTimes.push(Date.now());
+      return of({ data: { stocks: [] } });
+    });
+    marketplaceApi.put.mockImplementation(() => {
+      requestTimes.push(Date.now());
+      return of({ data: {} });
+    });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T13:00:00.000Z'));
+    try {
+      const application = await createApplication(redisClient);
+      const service = application.get(MarketplaceService);
+      const stockRequest = service.getStocks(123, [99]);
+
+      await vi.advanceTimersByTimeAsync(1099);
+      expect(marketplaceApi.post).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(stockRequest).resolves.toEqual([]);
+
+      const stockUpdate = service.updateWarehouseStock(123, {
+        chrtId: 99,
+        amount: 1,
+      });
+      await vi.advanceTimersByTimeAsync(1099);
+      expect(marketplaceApi.put).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(stockUpdate).resolves.toEqual({ is_success: true });
+
+      expect(requestTimes).toHaveLength(3);
+      expect(requestTimes[1]! - requestTimes[0]!).toBeGreaterThanOrEqual(1_000);
+      expect(requestTimes[2]! - requestTimes[1]!).toBeGreaterThanOrEqual(1_000);
+    } finally {
+      await app?.close();
+      app = undefined;
+      vi.useRealTimers();
+      if (previousSandboxSetting === undefined) {
+        delete process.env.WILDBERRIES_SANDBOX;
+      } else {
+        process.env.WILDBERRIES_SANDBOX = previousSandboxSetting;
+      }
+    }
+  });
+
   it('keeps a large stock update loop within the shared Marketplace API limits', async () => {
     const redisClient = createRedisClient();
     const requestTimes: number[] = [];
@@ -261,9 +323,7 @@ describe('Marketplace stocks update (e2e)', () => {
           : throwError(() => rateLimitError),
     );
     marketplaceApi.put.mockImplementation(() =>
-      recordRequest()
-        ? of({ data: {} })
-        : throwError(() => rateLimitError),
+      recordRequest() ? of({ data: {} }) : throwError(() => rateLimitError),
     );
     const application = await createApplication(redisClient);
     const diff = Array.from({ length: 302 }, (_, index) => ({
@@ -303,12 +363,11 @@ describe('Marketplace stocks update (e2e)', () => {
       (_url: string, body: { chrtIds: number[] }) => {
         if (body.chrtIds.length > 1_000) {
           rejectedBatchSizes.push(body.chrtIds.length);
-          return throwError(
-            () =>
-              Object.assign(new Error('Too many chrtIds'), {
-                isAxiosError: true,
-                response: { status: 400, data: {} },
-              }),
+          return throwError(() =>
+            Object.assign(new Error('Too many chrtIds'), {
+              isAxiosError: true,
+              response: { status: 400, data: {} },
+            }),
           );
         }
 
@@ -334,8 +393,9 @@ describe('Marketplace stocks update (e2e)', () => {
       await vi.runAllTimersAsync();
 
       expect(rejectedBatchSizes).toHaveLength(0);
-      expect(marketplaceApi.post.mock.calls.map(([, body]) => body.chrtIds.length))
-        .toEqual([1_000, 1]);
+      expect(
+        marketplaceApi.post.mock.calls.map(([, body]) => body.chrtIds.length),
+      ).toEqual([1_000, 1]);
       const requestedChrtIds = marketplaceApi.post.mock.calls.flatMap(
         ([, body]) => body.chrtIds,
       );
@@ -381,9 +441,7 @@ describe('Marketplace stocks update (e2e)', () => {
       for (let attempt = 0; attempt < 4; attempt += 1) {
         const stockRequest = service.getStocks(123, [99]);
         await vi.advanceTimersByTimeAsync(attempt === 0 ? 0 : 200);
-        await expect(stockRequest).resolves.toEqual(
-          attempt === 3 ? null : [],
-        );
+        await expect(stockRequest).resolves.toEqual(attempt === 3 ? null : []);
       }
 
       const stockUpdate = service.updateWarehouseStock(123, {
@@ -391,14 +449,13 @@ describe('Marketplace stocks update (e2e)', () => {
         amount: 1,
       });
       await vi.advanceTimersByTimeAsync(1_999);
-      const updatesBeforeRetryAfterElapsed = marketplaceApi.put.mock.calls.length;
+      const updatesBeforeRetryAfterElapsed =
+        marketplaceApi.put.mock.calls.length;
       await vi.advanceTimersByTimeAsync(1);
       await expect(stockUpdate).resolves.toEqual({ is_success: true });
 
       expect(updatesBeforeRetryAfterElapsed).toBe(0);
-      expect(requestTimes[4]! - requestTimes[3]!).toBeGreaterThanOrEqual(
-        2_000,
-      );
+      expect(requestTimes[4]! - requestTimes[3]!).toBeGreaterThanOrEqual(2_000);
       expect(logError).toHaveBeenCalledOnce();
     } finally {
       logError.mockRestore();

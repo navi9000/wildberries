@@ -47,6 +47,12 @@ Stop and remove the container with:
 docker compose down
 ```
 
+## Wildberries sandbox
+
+Set `WILDBERRIES_SANDBOX=true` in `.env` to enable sandbox pacing. This limits
+all Marketplace API requests to one request per second. Leave it unset or set it
+to `false` outside the sandbox.
+
 ## Compile and run the project
 
 ```bash

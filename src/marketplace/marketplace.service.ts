@@ -1,5 +1,6 @@
 import { HttpService } from '@nestjs/axios';
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { isAxiosError } from 'axios';
 import type { RedisClientType } from 'redis';
 import { firstValueFrom } from 'rxjs';
@@ -14,6 +15,7 @@ import {
 
 const WAREHOUSES_ENDPOINT = '/api/v3/warehouses';
 const STOCKS_ENDPOINT = '/api/v3/stocks';
+const SANDBOX_REQUEST_INTERVAL_MS = 1_100;
 const MAX_STOCK_CHRT_IDS_PER_REQUEST = 1_000;
 const INVENTORY_REQUEST_INTERVAL_MS = 200;
 const INVENTORY_REQUEST_BURST = 20;
@@ -40,6 +42,9 @@ interface WarehouseStocksResponse {
 
 @Injectable()
 export class MarketplaceService {
+  private readonly sandboxMode: boolean;
+  private lastSandboxRequestAt: number | undefined;
+  private sandboxRequestQueue: Promise<void> = Promise.resolve();
   private lastInventoryRequestAt: number | undefined;
   private inventoryRequestQueue: Promise<void> = Promise.resolve();
   private inventoryRequestTokens = INVENTORY_REQUEST_BURST;
@@ -51,18 +56,24 @@ export class MarketplaceService {
     @Inject(MARKETPLACE_API) private readonly marketplaceApi: HttpService,
     @Inject(LISTINGS_REDIS)
     private readonly listingsRedis: Pick<RedisClientType, 'sMembers' | 'set'>,
-  ) {}
+    configService: ConfigService,
+  ) {
+    this.sandboxMode =
+      configService.get<string>('WILDBERRIES_SANDBOX') === 'true';
+  }
 
   async getWarehouses(): Promise<number[]> {
-    const { data } = await requestWithLogging({
-      method: 'GET',
-      url: WAREHOUSES_ENDPOINT,
-      context: MarketplaceService.name,
-      request: () =>
-        firstValueFrom(
-          this.marketplaceApi.get<Warehouse[]>(WAREHOUSES_ENDPOINT),
-        ),
-    });
+    const { data } = await this.withSandboxRateLimit(() =>
+      requestWithLogging({
+        method: 'GET',
+        url: WAREHOUSES_ENDPOINT,
+        context: MarketplaceService.name,
+        request: () =>
+          firstValueFrom(
+            this.marketplaceApi.get<Warehouse[]>(WAREHOUSES_ENDPOINT),
+          ),
+      }),
+    );
     return data.map(({ id }) => id);
   }
 
@@ -85,15 +96,17 @@ export class MarketplaceService {
           ),
         };
         const { data } = await this.withInventoryRateLimit(() =>
-          requestWithLogging({
-            method: 'POST',
-            url,
-            context: MarketplaceService.name,
-            request: () =>
-              firstValueFrom(
-                this.marketplaceApi.post<WarehouseStocksResponse>(url, body),
-              ),
-          }),
+          this.withSandboxRateLimit(() =>
+            requestWithLogging({
+              method: 'POST',
+              url,
+              context: MarketplaceService.name,
+              request: () =>
+                firstValueFrom(
+                  this.marketplaceApi.post<WarehouseStocksResponse>(url, body),
+                ),
+            }),
+          ),
         );
         stocks.push(...data.stocks);
       }
@@ -123,12 +136,14 @@ export class MarketplaceService {
       const url = `${STOCKS_ENDPOINT}/${warehouseId}`;
       const body = { stocks: [stock] };
       await this.withInventoryRateLimit(() =>
-        requestWithLogging({
-          method: 'PUT',
-          url,
-          context: MarketplaceService.name,
-          request: () => firstValueFrom(this.marketplaceApi.put(url, body)),
-        }),
+        this.withSandboxRateLimit(() =>
+          requestWithLogging({
+            method: 'PUT',
+            url,
+            context: MarketplaceService.name,
+            request: () => firstValueFrom(this.marketplaceApi.put(url, body)),
+          }),
+        ),
       );
       return { is_success: true };
     } catch (error) {
@@ -280,6 +295,35 @@ export class MarketplaceService {
     return queuedRequest;
   }
 
+  private withSandboxRateLimit<T>(request: () => Promise<T>): Promise<T> {
+    if (!this.sandboxMode) {
+      return request();
+    }
+
+    const queuedRequest = this.sandboxRequestQueue.then(async () => {
+      const elapsed =
+        this.lastSandboxRequestAt === undefined
+          ? SANDBOX_REQUEST_INTERVAL_MS
+          : Date.now() - this.lastSandboxRequestAt;
+      const waitMs = Math.max(0, SANDBOX_REQUEST_INTERVAL_MS - elapsed);
+
+      if (waitMs > 0) {
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, Math.ceil(waitMs)),
+        );
+      }
+
+      this.lastSandboxRequestAt = Date.now();
+      return request();
+    });
+
+    this.sandboxRequestQueue = queuedRequest.then(
+      () => undefined,
+      () => undefined,
+    );
+    return queuedRequest;
+  }
+
   private async waitForInventoryRateLimit(): Promise<void> {
     while (true) {
       const now = Date.now();
@@ -299,8 +343,7 @@ export class MarketplaceService {
       const tokenWait =
         this.inventoryRequestTokens >= 1
           ? 0
-          : (1 - this.inventoryRequestTokens) *
-            INVENTORY_REQUEST_INTERVAL_MS;
+          : (1 - this.inventoryRequestTokens) * INVENTORY_REQUEST_INTERVAL_MS;
       const usedRequests = this.inventoryRequestHistory.reduce(
         (total, { weight }) => total + weight,
         0,
@@ -334,8 +377,7 @@ export class MarketplaceService {
     if (elapsed > 0) {
       this.inventoryRequestTokens = Math.min(
         INVENTORY_REQUEST_BURST,
-        this.inventoryRequestTokens +
-          elapsed / INVENTORY_REQUEST_INTERVAL_MS,
+        this.inventoryRequestTokens + elapsed / INVENTORY_REQUEST_INTERVAL_MS,
       );
       this.lastInventoryTokenRefillAt = now;
     }

@@ -147,6 +147,7 @@ function createRedisClient(initialListings: Record<string, string>) {
 
 describe('Stock update scheduler (e2e)', () => {
   let app: INestApplication | undefined;
+  let originalSandboxSetting: string | undefined;
   const marketplaceApi = {
     get: vi.fn(),
     post: vi.fn(),
@@ -157,6 +158,8 @@ describe('Stock update scheduler (e2e)', () => {
   };
 
   beforeEach(() => {
+    originalSandboxSetting = process.env.WILDBERRIES_SANDBOX;
+    process.env.WILDBERRIES_SANDBOX = 'false';
     marketplaceApi.get.mockReset();
     marketplaceApi.post.mockReset();
     marketplaceApi.put.mockReset();
@@ -186,6 +189,11 @@ describe('Stock update scheduler (e2e)', () => {
     app = undefined;
     vi.useRealTimers();
     vi.restoreAllMocks();
+    if (originalSandboxSetting === undefined) {
+      delete process.env.WILDBERRIES_SANDBOX;
+    } else {
+      process.env.WILDBERRIES_SANDBOX = originalSandboxSetting;
+    }
   });
 
   async function createApplication(
