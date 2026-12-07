@@ -186,6 +186,7 @@ export class ContentService {
           amount: inStock,
           amountDiff: inStock - cached.inStock,
         });
+        toAdd.push({ [skus]: { chrtID: cached.chrtID, inStock } });
       }
     }
 

@@ -227,6 +227,74 @@ describe('Marketplace stocks update (e2e)', () => {
     }
   });
 
+  it('keeps a large stock update loop within the shared Marketplace API limits', async () => {
+    const redisClient = createRedisClient();
+    const requestTimes: number[] = [];
+    const rateLimitedRequests: number[] = [];
+    const recordRequest = (): boolean => {
+      const requestTime = Date.now();
+      const requestsInWindow = requestTimes.filter(
+        (time) => time > requestTime - 60_000,
+      ).length;
+      const isRateLimited =
+        (requestTimes.length > 0 &&
+          requestTime - requestTimes[requestTimes.length - 1]! < 200) ||
+        requestsInWindow >= 300;
+      requestTimes.push(requestTime);
+      if (isRateLimited) {
+        rateLimitedRequests.push(requestTime);
+      }
+      return !isRateLimited;
+    };
+    const rateLimitError = Object.assign(new Error('Too Many Requests'), {
+      isAxiosError: true,
+      response: { status: 429, data: {} },
+    });
+    marketplaceApi.post.mockImplementation(
+      (_url: string, body: { chrtIds: number[] }) =>
+        recordRequest()
+          ? of({
+              data: {
+                stocks: body.chrtIds.map((chrtId) => ({ chrtId, amount: 0 })),
+              },
+            })
+          : throwError(() => rateLimitError),
+    );
+    marketplaceApi.put.mockImplementation(() =>
+      recordRequest()
+        ? of({ data: {} })
+        : throwError(() => rateLimitError),
+    );
+    const application = await createApplication(redisClient);
+    const diff = Array.from({ length: 302 }, (_, index) => ({
+      chrtId: index + 1,
+      amount: 1,
+      amountDiff: 1,
+    }));
+
+    vi.useFakeTimers();
+    try {
+      const updatePromise = application
+        .get(MarketplaceService)
+        .updateStocks(diff);
+      await vi.runAllTimersAsync();
+
+      await expect(updatePromise).resolves.toEqual([]);
+      expect(rateLimitedRequests).toEqual([]);
+      expect(requestTimes).toHaveLength(diff.length + 2);
+      expect(
+        requestTimes
+          .slice(1)
+          .every((time, index) => time - requestTimes[index]! >= 200),
+      ).toBe(true);
+      expect(requestTimes[300]! - requestTimes[0]!).toBeGreaterThanOrEqual(
+        60_000,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('delays the next request after HTTP 4XX responses exhaust burst capacity', async () => {
     const redisClient = createRedisClient();
     const requestTimes: number[] = [];

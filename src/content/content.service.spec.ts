@@ -200,7 +200,10 @@ describe('ContentService', () => {
       ]),
     );
     expect(result.diff).toHaveLength(3);
-    expect(result.toAdd).toEqual([{ 'new-sku': { chrtID: 504, inStock: 8 } }]);
+    expect(result.toAdd).toEqual([
+      { 'changed-sku': { chrtID: 501, inStock: 7 } },
+      { 'new-sku': { chrtID: 504, inStock: 8 } },
+    ]);
     expect(result.toRemove).toEqual(['removed-sku']);
     expect(listingsRedis.hGetAll).toHaveBeenCalledWith(LISTINGS_CACHE_KEY);
     expect(contentClient.post).toHaveBeenCalledOnce();
@@ -233,7 +236,10 @@ describe('ContentService', () => {
         { chrtId: 501, amount: 7, amountDiff: 5 },
         { chrtId: 504, amount: 8, amountDiff: 8 },
       ],
-      toAdd: [{ 'new-sku': { chrtID: 504, inStock: 8 } }],
+      toAdd: [
+        { 'changed-sku': { chrtID: 501, inStock: 7 } },
+        { 'new-sku': { chrtID: 504, inStock: 8 } },
+      ],
       toRemove: [],
     });
   });
