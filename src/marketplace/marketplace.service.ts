@@ -5,6 +5,7 @@ import { firstValueFrom } from 'rxjs';
 import type { StocksDiff } from '../content/content.service.js';
 import { LISTINGS_REDIS } from '../content/listings-cache.constants.js';
 import { MARKETPLACE_API } from '../http-clients/http-clients.module.js';
+import { requestWithLogging } from '../http-clients/request-with-logging.js';
 import {
   STOCK_UPDATE_STATUS_KEY,
   WAREHOUSE_IDS_KEY,
@@ -39,9 +40,15 @@ export class MarketplaceService {
   ) {}
 
   async getWarehouses(): Promise<number[]> {
-    const { data } = await firstValueFrom(
-      this.marketplaceApi.get<Warehouse[]>(WAREHOUSES_ENDPOINT),
-    );
+    const { data } = await requestWithLogging({
+      method: 'GET',
+      url: WAREHOUSES_ENDPOINT,
+      context: MarketplaceService.name,
+      request: () =>
+        firstValueFrom(
+          this.marketplaceApi.get<Warehouse[]>(WAREHOUSES_ENDPOINT),
+        ),
+    });
     return data.map(({ id }) => id);
   }
 
@@ -50,13 +57,18 @@ export class MarketplaceService {
     chrtIds: number[],
   ): Promise<WarehouseStock[] | null> {
     try {
+      const url = `${STOCKS_ENDPOINT}/${warehouseId}`;
+      const body = { chrtIds };
       const { data } = await this.withInventoryRateLimit(() =>
-        firstValueFrom(
-          this.marketplaceApi.post<WarehouseStocksResponse>(
-            `${STOCKS_ENDPOINT}/${warehouseId}`,
-            { chrtIds },
-          ),
-        ),
+        requestWithLogging({
+          method: 'POST',
+          url,
+          context: MarketplaceService.name,
+          request: () =>
+            firstValueFrom(
+              this.marketplaceApi.post<WarehouseStocksResponse>(url, body),
+            ),
+        }),
       );
       return data.stocks;
     } catch (error) {
@@ -80,12 +92,15 @@ export class MarketplaceService {
     stock: WarehouseStock,
   ): Promise<{ is_success: boolean }> {
     try {
+      const url = `${STOCKS_ENDPOINT}/${warehouseId}`;
+      const body = { stocks: [stock] };
       await this.withInventoryRateLimit(() =>
-        firstValueFrom(
-          this.marketplaceApi.put(`${STOCKS_ENDPOINT}/${warehouseId}`, {
-            stocks: [stock],
-          }),
-        ),
+        requestWithLogging({
+          method: 'PUT',
+          url,
+          context: MarketplaceService.name,
+          request: () => firstValueFrom(this.marketplaceApi.put(url, body)),
+        }),
       );
       return { is_success: true };
     } catch (error) {

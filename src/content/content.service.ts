@@ -5,6 +5,7 @@ import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import type { RedisClientType } from 'redis';
 import { firstValueFrom } from 'rxjs';
 import { CONTENT_API } from '../http-clients/http-clients.module.js';
+import { requestWithLogging } from '../http-clients/request-with-logging.js';
 import {
   LISTINGS_CACHE_KEY,
   LISTINGS_REDIS,
@@ -267,15 +268,23 @@ export class ContentService {
   }
 
   private async fetchCards(cursor: ListingsCursor) {
-    return firstValueFrom(
-      this.contentApi.post<CardsListResponse>(CARDS_LIST_ENDPOINT, {
-        settings: {
-          cursor,
-          filter: { withPhoto: -1 },
-          sort: { ascending: true },
-        },
-      }),
-    );
+    const body = {
+      settings: {
+        cursor,
+        filter: { withPhoto: -1 },
+        sort: { ascending: true },
+      },
+    };
+
+    return requestWithLogging({
+      method: 'POST',
+      url: CARDS_LIST_ENDPOINT,
+      context: ContentService.name,
+      request: () =>
+        firstValueFrom(
+          this.contentApi.post<CardsListResponse>(CARDS_LIST_ENDPOINT, body),
+        ),
+    });
   }
 
   private mapListings(

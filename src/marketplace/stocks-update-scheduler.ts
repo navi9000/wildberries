@@ -45,6 +45,7 @@ export class StocksUpdateScheduler
       const { diff, toAdd, toRemove } =
         await this.contentService.getStocksDiff();
       await this.contentService.updateStocksInRedis(toAdd, toRemove);
+      console.log({ diff, toAdd, toRemove });
 
       if (diff.length === 0) {
         return;
