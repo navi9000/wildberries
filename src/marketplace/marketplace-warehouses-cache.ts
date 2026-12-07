@@ -5,9 +5,10 @@ import {
 } from '@nestjs/common';
 import type { RedisClientType } from 'redis';
 import { LISTINGS_REDIS } from '../content/listings-cache.constants.js';
+import { WAREHOUSE_IDS_KEY } from './marketplace.constants.js';
 import { MarketplaceService } from './marketplace.service.js';
 
-export const WAREHOUSE_IDS_KEY = 'wildberries:warehouses:ids';
+export { WAREHOUSE_IDS_KEY } from './marketplace.constants.js';
 
 @Injectable()
 export class MarketplaceWarehousesCacheInitializer implements OnApplicationBootstrap {

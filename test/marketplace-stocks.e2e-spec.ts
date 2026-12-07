@@ -1,0 +1,327 @@
+import { INestApplication, Logger } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { of, throwError } from 'rxjs';
+import { AppModule } from '../src/app.module.js';
+import {
+  LISTINGS_CACHE_KEY,
+  LISTINGS_REDIS,
+} from '../src/content/listings-cache.js';
+import {
+  CONTENT_API,
+  MARKETPLACE_API,
+} from '../src/http-clients/http-clients.module.js';
+import { WAREHOUSE_IDS_KEY } from '../src/marketplace/marketplace-warehouses-cache.js';
+import { MarketplaceService } from '../src/marketplace/marketplace.service.js';
+
+const STOCK_UPDATE_STATUS_KEY = 'wildberries:stocks:update:status';
+
+function createRedisClient() {
+  const warehouseIds = new Set<string>();
+  const values = new Map<string, string>();
+  let isOpen = false;
+
+  const client = {
+    get isOpen() {
+      return isOpen;
+    },
+    connect: vi.fn(async () => {
+      isOpen = true;
+    }),
+    quit: vi.fn(async () => {
+      isOpen = false;
+    }),
+    hGetAll: vi.fn(async (key: string) =>
+      key === LISTINGS_CACHE_KEY
+        ? {
+            'cached-sku': JSON.stringify({ chrtID: 1, inStock: 0 }),
+          }
+        : {},
+    ),
+    del: vi.fn(async (key: string) => {
+      if (key !== WAREHOUSE_IDS_KEY) {
+        return 0;
+      }
+
+      const hadValues = warehouseIds.size > 0;
+      warehouseIds.clear();
+      return hadValues ? 1 : 0;
+    }),
+    sAdd: vi.fn(async (key: string, ids: string | string[]) => {
+      if (key !== WAREHOUSE_IDS_KEY) {
+        return 0;
+      }
+
+      const initialSize = warehouseIds.size;
+      for (const id of Array.isArray(ids) ? ids : [ids]) {
+        warehouseIds.add(id);
+      }
+      return warehouseIds.size - initialSize;
+    }),
+    sMembers: vi.fn(async (key: string) =>
+      key === WAREHOUSE_IDS_KEY ? [...warehouseIds] : [],
+    ),
+    set: vi.fn(async (key: string, value: string) => {
+      values.set(key, value);
+      return 'OK';
+    }),
+  };
+
+  return { client, values, warehouseIds };
+}
+
+function readUpdateStatus(values: Map<string, string>) {
+  const serializedStatus = values.get(STOCK_UPDATE_STATUS_KEY);
+  if (serializedStatus === undefined) {
+    throw new Error('Stock update status was not saved to Redis');
+  }
+
+  return JSON.parse(serializedStatus) as {
+    lastRunAt: string;
+    updatedPositions: number;
+    errors: unknown[];
+  };
+}
+
+describe('Marketplace stocks update (e2e)', () => {
+  let app: INestApplication | undefined;
+  const marketplaceApi = {
+    get: vi.fn(),
+    post: vi.fn(),
+    put: vi.fn(),
+  };
+  const contentApi = {
+    post: vi.fn(),
+  };
+
+  beforeEach(() => {
+    marketplaceApi.get.mockReset();
+    marketplaceApi.post.mockReset();
+    marketplaceApi.put.mockReset();
+    contentApi.post.mockReset();
+    marketplaceApi.get.mockReturnValue(
+      of({ data: [{ id: 123 }, { id: 456 }] }),
+    );
+    marketplaceApi.post.mockReturnValue(of({ data: { stocks: [] } }));
+    marketplaceApi.put.mockReturnValue(of({ data: {} }));
+    contentApi.post.mockReturnValue(
+      of({
+        data: {
+          cards: [],
+          cursor: { total: 0, updatedAt: '2026-01-01T00:00:00Z', nmID: 0 },
+        },
+      }),
+    );
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    await app?.close();
+    app = undefined;
+  });
+
+  async function createApplication(
+    redisClient: ReturnType<typeof createRedisClient>,
+  ) {
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideProvider(LISTINGS_REDIS)
+      .useValue(redisClient.client)
+      .overrideProvider(CONTENT_API)
+      .useValue(contentApi)
+      .overrideProvider(MARKETPLACE_API)
+      .useValue(marketplaceApi)
+      .compile();
+
+    app = moduleRef.createNestApplication();
+    await app.init();
+    return app;
+  }
+
+  it('fetches all warehouse stocks, respects the API rate limit, and saves run status', async () => {
+    const redisClient = createRedisClient();
+    const postRequests: Array<{ url: string; body: { chrtIds: number[] } }> =
+      [];
+    const putRequests: Array<{
+      url: string;
+      body: { stocks: Array<{ chrtId: number; amount: number }> };
+    }> = [];
+    const requestTimes: number[] = [];
+    marketplaceApi.post.mockImplementation(
+      (url: string, body: { chrtIds: number[] }) => {
+        requestTimes.push(Date.now());
+        postRequests.push({ url, body });
+        const warehouseId = Number(url.slice(url.lastIndexOf('/') + 1));
+        return of({
+          data: {
+            stocks: [{ chrtId: 99, amount: warehouseId === 123 ? 3 : 1 }],
+          },
+        });
+      },
+    );
+    marketplaceApi.put.mockImplementation(
+      (
+        url: string,
+        body: { stocks: Array<{ chrtId: number; amount: number }> },
+      ) => {
+        requestTimes.push(Date.now());
+        putRequests.push({ url, body });
+        return of({ data: {} });
+      },
+    );
+    const application = await createApplication(redisClient);
+
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const updatePromise = application
+        .get(MarketplaceService)
+        .updateStocks([{ chrtId: 99, amount: 7, amountDiff: 3 }]);
+
+      await vi.runAllTimersAsync();
+
+      await expect(updatePromise).resolves.toEqual([]);
+      expect(redisClient.client.sMembers).toHaveBeenCalledWith(
+        WAREHOUSE_IDS_KEY,
+      );
+      expect(postRequests).toEqual([
+        { url: '/api/v3/stocks/123', body: { chrtIds: [99] } },
+        { url: '/api/v3/stocks/456', body: { chrtIds: [99] } },
+      ]);
+      expect(putRequests).toEqual([
+        {
+          url: '/api/v3/stocks/123',
+          body: { stocks: [{ chrtId: 99, amount: 6 }] },
+        },
+      ]);
+      expect(random).toHaveBeenCalled();
+      expect(
+        requestTimes
+          .slice(1)
+          .every((time, index) => time - requestTimes[index] >= 200),
+      ).toBe(true);
+
+      expect(redisClient.values.has(STOCK_UPDATE_STATUS_KEY)).toBe(true);
+      const status = readUpdateStatus(redisClient.values);
+      expect(status.updatedPositions).toBe(1);
+      expect(status.errors).toEqual([]);
+      expect(Number.isNaN(Date.parse(status.lastRunAt))).toBe(false);
+    } finally {
+      random.mockRestore();
+    }
+  });
+
+  it('returns the unapplied negative amount after exhausting warehouse stock', async () => {
+    const redisClient = createRedisClient();
+    marketplaceApi.post.mockImplementation((url: string) => {
+      const warehouseId = Number(url.slice(url.lastIndexOf('/') + 1));
+      return of({
+        data: {
+          stocks: [{ chrtId: 42, amount: warehouseId === 123 ? 3 : 2 }],
+        },
+      });
+    });
+    const putRequests: Array<{
+      url: string;
+      body: { stocks: Array<{ chrtId: number; amount: number }> };
+    }> = [];
+    marketplaceApi.put.mockImplementation(
+      (
+        url: string,
+        body: { stocks: Array<{ chrtId: number; amount: number }> },
+      ) => {
+        putRequests.push({ url, body });
+        return of({ data: {} });
+      },
+    );
+    const application = await createApplication(redisClient);
+
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const updatePromise = application
+        .get(MarketplaceService)
+        .updateStocks([{ chrtId: 42, amount: 3, amountDiff: -7 }]);
+
+      await vi.runAllTimersAsync();
+
+      await expect(updatePromise).resolves.toEqual([
+        { chrtId: 42, amount: 3, amountDiff: -2 },
+      ]);
+      expect(putRequests).toEqual([
+        {
+          url: '/api/v3/stocks/123',
+          body: { stocks: [{ chrtId: 42, amount: 0 }] },
+        },
+        {
+          url: '/api/v3/stocks/456',
+          body: { stocks: [{ chrtId: 42, amount: 0 }] },
+        },
+      ]);
+      expect(readUpdateStatus(redisClient.values).updatedPositions).toBe(0);
+    } finally {
+      random.mockRestore();
+    }
+  });
+
+  it('retries a failed update in another warehouse and records the error', async () => {
+    const redisClient = createRedisClient();
+    marketplaceApi.post.mockImplementation((url: string) => {
+      const warehouseId = Number(url.slice(url.lastIndexOf('/') + 1));
+      return of({
+        data: {
+          stocks: [{ chrtId: 55, amount: warehouseId === 123 ? 3 : 4 }],
+        },
+      });
+    });
+    const logError = vi.spyOn(Logger, 'error').mockImplementation(() => {});
+    const putRequests: Array<{
+      url: string;
+      body: { stocks: Array<{ chrtId: number; amount: number }> };
+    }> = [];
+    marketplaceApi.put.mockImplementation(
+      (
+        url: string,
+        body: { stocks: Array<{ chrtId: number; amount: number }> },
+      ) => {
+        putRequests.push({ url, body });
+        if (putRequests.length === 1) {
+          return throwError(() => new Error('Marketplace API unavailable'));
+        }
+
+        return of({ data: {} });
+      },
+    );
+    const application = await createApplication(redisClient);
+
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const updatePromise = application
+        .get(MarketplaceService)
+        .updateStocks([{ chrtId: 55, amount: 9, amountDiff: 2 }]);
+
+      await vi.runAllTimersAsync();
+
+      await expect(updatePromise).resolves.toEqual([]);
+      expect(putRequests).toEqual([
+        {
+          url: '/api/v3/stocks/123',
+          body: { stocks: [{ chrtId: 55, amount: 5 }] },
+        },
+        {
+          url: '/api/v3/stocks/456',
+          body: { stocks: [{ chrtId: 55, amount: 6 }] },
+        },
+      ]);
+      const status = readUpdateStatus(redisClient.values);
+      expect(status.updatedPositions).toBe(1);
+      expect(status.errors).toHaveLength(1);
+      expect(logError).toHaveBeenCalled();
+    } finally {
+      random.mockRestore();
+      logError.mockRestore();
+    }
+  });
+});
