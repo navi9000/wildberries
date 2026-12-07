@@ -295,6 +295,63 @@ describe('Marketplace stocks update (e2e)', () => {
     }
   });
 
+  it('honors Retry-After before sending another stock request after HTTP 429', async () => {
+    const redisClient = createRedisClient();
+    const requestTimes: number[] = [];
+    const tooManyRequests = Object.assign(new Error('Too Many Requests'), {
+      isAxiosError: true,
+      response: {
+        status: 429,
+        headers: { 'retry-after': '2' },
+        data: {},
+      },
+    });
+    marketplaceApi.post.mockImplementation(() => {
+      requestTimes.push(Date.now());
+      if (requestTimes.length < 4) {
+        return of({ data: { stocks: [] } });
+      }
+
+      return throwError(() => tooManyRequests);
+    });
+    marketplaceApi.put.mockImplementation(() => {
+      requestTimes.push(Date.now());
+      return of({ data: {} });
+    });
+    const logError = vi.spyOn(Logger, 'error').mockImplementation(() => {});
+    const application = await createApplication(redisClient);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T13:00:00.000Z'));
+    try {
+      const service = application.get(MarketplaceService);
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const stockRequest = service.getStocks(123, [99]);
+        await vi.advanceTimersByTimeAsync(attempt === 0 ? 0 : 200);
+        await expect(stockRequest).resolves.toEqual(
+          attempt === 3 ? null : [],
+        );
+      }
+
+      const stockUpdate = service.updateWarehouseStock(123, {
+        chrtId: 99,
+        amount: 1,
+      });
+      await vi.advanceTimersByTimeAsync(1_999);
+      const updatesBeforeRetryAfterElapsed = marketplaceApi.put.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(stockUpdate).resolves.toEqual({ is_success: true });
+
+      expect(updatesBeforeRetryAfterElapsed).toBe(0);
+      expect(requestTimes[4]! - requestTimes[3]!).toBeGreaterThanOrEqual(
+        2_000,
+      );
+      expect(logError).toHaveBeenCalledOnce();
+    } finally {
+      logError.mockRestore();
+    }
+  });
+
   it('delays the next request after HTTP 4XX responses exhaust burst capacity', async () => {
     const redisClient = createRedisClient();
     const requestTimes: number[] = [];

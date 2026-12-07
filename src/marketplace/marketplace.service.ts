@@ -44,6 +44,7 @@ export class MarketplaceService {
   private inventoryRequestTokens = INVENTORY_REQUEST_BURST;
   private lastInventoryTokenRefillAt: number | undefined;
   private inventoryRequestHistory: InventoryRequestRecord[] = [];
+  private inventoryRetryAfterUntil = 0;
 
   constructor(
     @Inject(MARKETPLACE_API) private readonly marketplaceApi: HttpService,
@@ -228,13 +229,30 @@ export class MarketplaceService {
       try {
         return await request();
       } catch (error) {
-        const status = isAxiosError(error)
-          ? error.response?.status
-          : undefined;
+        const response = isAxiosError(error) ? error.response : undefined;
+        const status = response?.status;
         if (status !== undefined && status >= 400 && status < 500) {
-          this.refillInventoryRequestTokens(Date.now());
+          const responseAt = Date.now();
+          this.refillInventoryRequestTokens(responseAt);
           this.inventoryRequestTokens -= 9;
           requestRecord.weight += 9;
+          if (status === 429 && response !== undefined) {
+            const headers = response.headers;
+            const retryAfter =
+              'get' in headers && typeof headers.get === 'function'
+                ? headers.get('retry-after')
+                : (headers['retry-after'] ?? headers['Retry-After']);
+            const retryAfterDelay = this.getRetryAfterDelay(
+              retryAfter,
+              responseAt,
+            );
+            if (retryAfterDelay !== undefined) {
+              this.inventoryRetryAfterUntil = Math.max(
+                this.inventoryRetryAfterUntil,
+                responseAt + retryAfterDelay,
+              );
+            }
+          }
         }
         throw error;
       }
@@ -273,7 +291,13 @@ export class MarketplaceService {
         0,
       );
       const quotaWait = this.getInventoryQuotaWait(now, usedRequests);
-      const waitMs = Math.max(intervalWait, tokenWait, quotaWait);
+      const retryAfterWait = Math.max(0, this.inventoryRetryAfterUntil - now);
+      const waitMs = Math.max(
+        intervalWait,
+        tokenWait,
+        quotaWait,
+        retryAfterWait,
+      );
 
       if (waitMs <= 0) {
         return;
@@ -319,5 +343,22 @@ export class MarketplaceService {
     }
 
     return 0;
+  }
+
+  private getRetryAfterDelay(
+    retryAfter: unknown,
+    now: number,
+  ): number | undefined {
+    if (typeof retryAfter !== 'string' && typeof retryAfter !== 'number') {
+      return undefined;
+    }
+
+    const value = String(retryAfter).trim();
+    if (/^\d+$/.test(value)) {
+      return Number(value) * 1_000;
+    }
+
+    const retryAt = Date.parse(value);
+    return Number.isNaN(retryAt) ? undefined : Math.max(0, retryAt - now);
   }
 }
