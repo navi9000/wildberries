@@ -14,10 +14,13 @@ import {
   CONTENT_API,
   MARKETPLACE_API,
 } from '../src/http-clients/http-clients.module.js';
-import { WAREHOUSE_IDS_KEY } from '../src/marketplace/marketplace-warehouses-cache.js';
+import { WAREHOUSES } from '../src/marketplace/marketplace.constants.js';
 
 const TARGET_CHRT_ID = 9001;
 const STOCKS_CSV_HEADER = 'баркод;остаток';
+const WAREHOUSE_STOCK_URLS = WAREHOUSES.map(
+  ([id]) => `/api/v3/stocks/${id}`,
+);
 
 interface CsvStock {
   barcode: string;
@@ -55,7 +58,6 @@ async function readCsvStocks(): Promise<CsvStock[]> {
 
 function createRedisClient(initialListings: Record<string, string>) {
   const storedListings = { ...initialListings };
-  const warehouseIds = new Set<string>();
   const values = new Map<string, string>();
   const events: string[] = [];
   let isOpen = false;
@@ -113,36 +115,13 @@ function createRedisClient(initialListings: Record<string, string>) {
         }),
       };
     }),
-    del: vi.fn(async (key: string) => {
-      if (key !== WAREHOUSE_IDS_KEY) {
-        return 0;
-      }
-
-      const hadValues = warehouseIds.size > 0;
-      warehouseIds.clear();
-      return hadValues ? 1 : 0;
-    }),
-    sAdd: vi.fn(async (key: string, ids: string | string[]) => {
-      if (key !== WAREHOUSE_IDS_KEY) {
-        return 0;
-      }
-
-      const initialSize = warehouseIds.size;
-      for (const id of Array.isArray(ids) ? ids : [ids]) {
-        warehouseIds.add(id);
-      }
-      return warehouseIds.size - initialSize;
-    }),
-    sMembers: vi.fn(async (key: string) =>
-      key === WAREHOUSE_IDS_KEY ? [...warehouseIds] : [],
-    ),
     set: vi.fn(async (key: string, value: string) => {
       values.set(key, value);
       return 'OK';
     }),
   };
 
-  return { client, events, storedListings, warehouseIds, values };
+  return { client, events, storedListings, values };
 }
 
 describe('Stock update scheduler (e2e)', () => {
@@ -264,8 +243,12 @@ describe('Stock update scheduler (e2e)', () => {
         inStock: target.inStock,
       }),
     );
+    expect(marketplaceApi.put).toHaveBeenCalledTimes(1);
+    expect(WAREHOUSE_STOCK_URLS).toContain(
+      marketplaceApi.put.mock.calls[0]?.[0],
+    );
     expect(marketplaceApi.put).toHaveBeenCalledWith(
-      '/api/v3/stocks/123',
+      expect.any(String),
       { stocks: [{ chrtId: TARGET_CHRT_ID, amount: target.inStock }] },
     );
   });
@@ -345,12 +328,11 @@ describe('Stock update scheduler (e2e)', () => {
     await waitForIo();
 
     expect(csvRead).toHaveBeenCalledTimes(2);
-    expect(putRequests).toEqual([
-      {
-        url: '/api/v3/stocks/123',
-        body: { stocks: [{ chrtId: TARGET_CHRT_ID, amount: 0 }] },
-      },
-    ]);
+    expect(putRequests).toHaveLength(1);
+    expect(WAREHOUSE_STOCK_URLS).toContain(putRequests[0]?.url);
+    expect(putRequests[0]?.body).toEqual({
+      stocks: [{ chrtId: TARGET_CHRT_ID, amount: 0 }],
+    });
     expect(storedTargetAtUpdate).toEqual([undefined]);
     expect(redisClient.events.indexOf('csv-read')).toBeLessThan(
       redisClient.events.indexOf('redis-populated'),
@@ -401,7 +383,7 @@ describe('Stock update scheduler (e2e)', () => {
         _body: { stocks: Array<{ chrtId: number; amount: number }> },
       ) => {
         updateRequestTimes.push(Date.now());
-        if (updateRequestTimes.length <= 12) {
+        if (updateRequestTimes.length <= 12 * WAREHOUSES.length) {
           return throwError(() => new Error('Temporary Marketplace failure'));
         }
 
@@ -424,30 +406,52 @@ describe('Stock update scheduler (e2e)', () => {
       await firstCsvRead.value;
     }
     await waitForIo();
-    await vi.advanceTimersByTimeAsync(200);
-    expect(inventoryRequestTimes).toHaveLength(1);
-    expect(updateRequestTimes).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(
+      200 * (2 * WAREHOUSES.length - 1),
+    );
+    expect(inventoryRequestTimes).toHaveLength(WAREHOUSES.length);
+    expect(updateRequestTimes).toHaveLength(WAREHOUSES.length);
 
     const retryDelaysMs = [
       3_000, 6_000, 12_000, 24_000, 48_000, 96_000, 192_000, 384_000, 768_000,
       1_536_000, 3_072_000, 3_600_000,
     ];
+    const cycleDurationMs = 200 * (2 * WAREHOUSES.length - 1);
 
     for (const [index, delayMs] of retryDelaysMs.entries()) {
-      const expectedAttempts = index + 2;
+      const completedRuns = index + 1;
       await vi.advanceTimersByTimeAsync(delayMs - 1);
-      expect(inventoryRequestTimes).toHaveLength(expectedAttempts - 1);
+      expect(inventoryRequestTimes).toHaveLength(
+        completedRuns * WAREHOUSES.length,
+      );
 
       await vi.advanceTimersByTimeAsync(1);
-      expect(inventoryRequestTimes).toHaveLength(expectedAttempts);
-      await vi.advanceTimersByTimeAsync(200);
-      expect(updateRequestTimes).toHaveLength(expectedAttempts);
+      await vi.advanceTimersByTimeAsync(cycleDurationMs);
+      expect(inventoryRequestTimes).toHaveLength(
+        (completedRuns + 1) * WAREHOUSES.length,
+      );
+      const expectedUpdateRequests =
+        index === retryDelaysMs.length - 1
+          ? retryDelaysMs.length * WAREHOUSES.length + 1
+          : (completedRuns + 1) * WAREHOUSES.length;
+      expect(updateRequestTimes).toHaveLength(expectedUpdateRequests);
     }
 
-    expect(updateRequestTimes[1]! - updateRequestTimes[0]!).toBe(3_200);
-    expect(updateRequestTimes[2]! - updateRequestTimes[1]!).toBe(6_200);
-    expect(updateRequestTimes[12]! - updateRequestTimes[11]!).toBe(3_600_200);
+    for (const [index, delayMs] of retryDelaysMs.entries()) {
+      const currentAttempt = index * WAREHOUSES.length;
+      const nextAttempt = (index + 1) * WAREHOUSES.length;
+      expect(
+        inventoryRequestTimes[nextAttempt]! -
+          inventoryRequestTimes[currentAttempt]!,
+      ).toBe(delayMs + cycleDurationMs);
+      expect(
+        updateRequestTimes[nextAttempt]! - updateRequestTimes[currentAttempt]!,
+      ).toBe(delayMs + cycleDurationMs);
+    }
+
     expect(csvRead).toHaveBeenCalledOnce();
-    expect(logError).toHaveBeenCalledTimes(12);
+    expect(logError).toHaveBeenCalledTimes(
+      retryDelaysMs.length * WAREHOUSES.length,
+    );
   });
 });

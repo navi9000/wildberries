@@ -10,13 +10,15 @@ import {
   CONTENT_API,
   MARKETPLACE_API,
 } from '../src/http-clients/http-clients.module.js';
-import { WAREHOUSE_IDS_KEY } from '../src/marketplace/marketplace-warehouses-cache.js';
+import { WAREHOUSES } from '../src/marketplace/marketplace.constants.js';
 import { MarketplaceService } from '../src/marketplace/marketplace.service.js';
 
 const STOCK_UPDATE_STATUS_KEY = 'wildberries:stocks:update:status';
+const WAREHOUSE_IDS_KEY = 'wildberries:warehouses:ids';
+const FIRST_WAREHOUSE_ID = WAREHOUSES[0][0];
+const SECOND_WAREHOUSE_ID = WAREHOUSES[1][0];
 
 function createRedisClient() {
-  const warehouseIds = new Set<string>();
   const values = new Map<string, string>();
   let isOpen = false;
 
@@ -37,36 +39,14 @@ function createRedisClient() {
           }
         : {},
     ),
-    del: vi.fn(async (key: string) => {
-      if (key !== WAREHOUSE_IDS_KEY) {
-        return 0;
-      }
-
-      const hadValues = warehouseIds.size > 0;
-      warehouseIds.clear();
-      return hadValues ? 1 : 0;
-    }),
-    sAdd: vi.fn(async (key: string, ids: string | string[]) => {
-      if (key !== WAREHOUSE_IDS_KEY) {
-        return 0;
-      }
-
-      const initialSize = warehouseIds.size;
-      for (const id of Array.isArray(ids) ? ids : [ids]) {
-        warehouseIds.add(id);
-      }
-      return warehouseIds.size - initialSize;
-    }),
-    sMembers: vi.fn(async (key: string) =>
-      key === WAREHOUSE_IDS_KEY ? [...warehouseIds] : [],
-    ),
+    sMembers: vi.fn(async () => []),
     set: vi.fn(async (key: string, value: string) => {
       values.set(key, value);
       return 'OK';
     }),
   };
 
-  return { client, values, warehouseIds };
+  return { client, values };
 }
 
 function readUpdateStatus(values: Map<string, string>) {
@@ -167,10 +147,10 @@ describe('Marketplace stocks update (e2e)', () => {
               chrtId,
               amount:
                 chrtId === 99
-                  ? warehouseId === 123
+                  ? warehouseId === FIRST_WAREHOUSE_ID
                     ? 3
                     : 1
-                  : warehouseId === 123
+                  : warehouseId === FIRST_WAREHOUSE_ID
                     ? 1
                     : 0,
             })),
@@ -189,6 +169,7 @@ describe('Marketplace stocks update (e2e)', () => {
       },
     );
     const application = await createApplication(redisClient);
+    redisClient.client.sMembers.mockResolvedValue([]);
 
     vi.useFakeTimers();
     const random = vi.spyOn(Math, 'random').mockReturnValue(0);
@@ -201,23 +182,29 @@ describe('Marketplace stocks update (e2e)', () => {
       await vi.runAllTimersAsync();
 
       await expect(updatePromise).resolves.toEqual([]);
-      expect(redisClient.client.sMembers).toHaveBeenCalledWith(
-        WAREHOUSE_IDS_KEY,
-      );
       expect(postRequests).toEqual([
-        { url: '/api/v3/stocks/123', body: { chrtIds: [99, 100] } },
-        { url: '/api/v3/stocks/456', body: { chrtIds: [99, 100] } },
+        {
+          url: `/api/v3/stocks/${FIRST_WAREHOUSE_ID}`,
+          body: { chrtIds: [99, 100] },
+        },
+        {
+          url: `/api/v3/stocks/${SECOND_WAREHOUSE_ID}`,
+          body: { chrtIds: [99, 100] },
+        },
       ]);
       expect(putRequests).toEqual([
         {
-          url: '/api/v3/stocks/123',
+          url: `/api/v3/stocks/${FIRST_WAREHOUSE_ID}`,
           body: { stocks: [{ chrtId: 99, amount: 6 }] },
         },
         {
-          url: '/api/v3/stocks/123',
+          url: `/api/v3/stocks/${FIRST_WAREHOUSE_ID}`,
           body: { stocks: [{ chrtId: 100, amount: 3 }] },
         },
       ]);
+      expect(redisClient.client.sMembers).not.toHaveBeenCalledWith(
+        WAREHOUSE_IDS_KEY,
+      );
       expect(random).toHaveBeenCalled();
       expect(
         requestTimes
@@ -258,9 +245,11 @@ describe('Marketplace stocks update (e2e)', () => {
     try {
       const application = await createApplication(redisClient);
       const service = application.get(MarketplaceService);
+      const warehouseRequest = service.getWarehouses();
       const stockRequest = service.getStocks(123, [99]);
 
-      await vi.advanceTimersByTimeAsync(1099);
+      await expect(warehouseRequest).resolves.toEqual([123]);
+      await vi.advanceTimersByTimeAsync(1_099);
       expect(marketplaceApi.post).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       await expect(stockRequest).resolves.toEqual([]);
@@ -269,7 +258,7 @@ describe('Marketplace stocks update (e2e)', () => {
         chrtId: 99,
         amount: 1,
       });
-      await vi.advanceTimersByTimeAsync(1099);
+      await vi.advanceTimersByTimeAsync(1_099);
       expect(marketplaceApi.put).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       await expect(stockUpdate).resolves.toEqual({ is_success: true });
@@ -393,13 +382,14 @@ describe('Marketplace stocks update (e2e)', () => {
       await vi.runAllTimersAsync();
 
       expect(rejectedBatchSizes).toHaveLength(0);
+      const expectedBatchSizes = WAREHOUSES.flatMap(() => [1_000, 1]);
       expect(
         marketplaceApi.post.mock.calls.map(([, body]) => body.chrtIds.length),
-      ).toEqual([1_000, 1]);
+      ).toEqual(expectedBatchSizes);
       const requestedChrtIds = marketplaceApi.post.mock.calls.flatMap(
         ([, body]) => body.chrtIds,
       );
-      expect(requestedChrtIds).toHaveLength(1_001);
+      expect(requestedChrtIds).toHaveLength(1_001 * WAREHOUSES.length);
       expect(new Set(requestedChrtIds).size).toBe(1_001);
       await expect(updatePromise).resolves.toEqual([]);
       expect(marketplaceApi.put).toHaveBeenCalledTimes(1_001);
@@ -570,7 +560,12 @@ describe('Marketplace stocks update (e2e)', () => {
       const warehouseId = Number(url.slice(url.lastIndexOf('/') + 1));
       return of({
         data: {
-          stocks: [{ chrtId: 42, amount: warehouseId === 123 ? 3 : 2 }],
+          stocks: [
+            {
+              chrtId: 42,
+              amount: warehouseId === FIRST_WAREHOUSE_ID ? 3 : 2,
+            },
+          ],
         },
       });
     });
@@ -603,11 +598,11 @@ describe('Marketplace stocks update (e2e)', () => {
       ]);
       expect(putRequests).toEqual([
         {
-          url: '/api/v3/stocks/123',
+          url: `/api/v3/stocks/${FIRST_WAREHOUSE_ID}`,
           body: { stocks: [{ chrtId: 42, amount: 0 }] },
         },
         {
-          url: '/api/v3/stocks/456',
+          url: `/api/v3/stocks/${SECOND_WAREHOUSE_ID}`,
           body: { stocks: [{ chrtId: 42, amount: 0 }] },
         },
       ]);
@@ -623,7 +618,12 @@ describe('Marketplace stocks update (e2e)', () => {
       const warehouseId = Number(url.slice(url.lastIndexOf('/') + 1));
       return of({
         data: {
-          stocks: [{ chrtId: 55, amount: warehouseId === 123 ? 3 : 4 }],
+          stocks: [
+            {
+              chrtId: 55,
+              amount: warehouseId === FIRST_WAREHOUSE_ID ? 3 : 4,
+            },
+          ],
         },
       });
     });
@@ -659,11 +659,11 @@ describe('Marketplace stocks update (e2e)', () => {
       await expect(updatePromise).resolves.toEqual([]);
       expect(putRequests).toEqual([
         {
-          url: '/api/v3/stocks/123',
+          url: `/api/v3/stocks/${FIRST_WAREHOUSE_ID}`,
           body: { stocks: [{ chrtId: 55, amount: 5 }] },
         },
         {
-          url: '/api/v3/stocks/456',
+          url: `/api/v3/stocks/${SECOND_WAREHOUSE_ID}`,
           body: { stocks: [{ chrtId: 55, amount: 6 }] },
         },
       ]);

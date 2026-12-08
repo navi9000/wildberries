@@ -8,10 +8,7 @@ import type { StocksDiff } from '../content/content.service.js';
 import { LISTINGS_REDIS } from '../content/listings-cache.constants.js';
 import { MARKETPLACE_API } from '../http-clients/http-clients.module.js';
 import { requestWithLogging } from '../http-clients/request-with-logging.js';
-import {
-  STOCK_UPDATE_STATUS_KEY,
-  WAREHOUSE_IDS_KEY,
-} from './marketplace.constants.js';
+import { STOCK_UPDATE_STATUS_KEY, WAREHOUSES } from './marketplace.constants.js';
 
 const WAREHOUSES_ENDPOINT = '/api/v3/warehouses';
 const STOCKS_ENDPOINT = '/api/v3/stocks';
@@ -55,7 +52,7 @@ export class MarketplaceService {
   constructor(
     @Inject(MARKETPLACE_API) private readonly marketplaceApi: HttpService,
     @Inject(LISTINGS_REDIS)
-    private readonly listingsRedis: Pick<RedisClientType, 'sMembers' | 'set'>,
+    private readonly listingsRedis: Pick<RedisClientType, 'set'>,
     configService: ConfigService,
   ) {
     this.sandboxMode =
@@ -164,9 +161,7 @@ export class MarketplaceService {
 
   async updateStocks(diff: StocksDiff['diff']): Promise<StocksDiff['diff']> {
     const lastRunAt = new Date().toISOString();
-    const warehouseIds = (
-      await this.listingsRedis.sMembers(WAREHOUSE_IDS_KEY)
-    ).map(Number);
+    const warehouseIds = WAREHOUSES.map(([id]) => id);
     const chrtIds = [...new Set(diff.map(({ chrtId }) => chrtId))];
     const stocksByWarehouse = new Map<number, Map<number, number>>();
     const errors: string[] = [];
