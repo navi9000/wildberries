@@ -212,13 +212,21 @@ describe('ContentService', () => {
       ].join('\n'),
     );
     listingsRedis.hGetAll.mockResolvedValue({
-      'changed-sku': JSON.stringify({ chrtID: 501, inStock: 2 }),
+      'changed-sku': JSON.stringify({
+        chrtID: 501,
+        inStock: 2,
+        warehouseId: MAIN_WAREHOUSE_ID,
+      }),
       'unchanged-sku': JSON.stringify({
         chrtID: 502,
         inStock: 3,
         warehouseId: KHIMKI_WAREHOUSE_ID,
       }),
-      'removed-sku': JSON.stringify({ chrtID: 503, inStock: 4 }),
+      'removed-sku': JSON.stringify({
+        chrtID: 503,
+        inStock: 4,
+        warehouseId: KHIMKI_WAREHOUSE_ID,
+      }),
     });
     contentClient.post.mockReturnValueOnce(
       of({
@@ -232,9 +240,24 @@ describe('ContentService', () => {
 
     expect(result.diff).toEqual(
       expect.arrayContaining([
-        { chrtId: 501, amount: 7, amountDiff: 5 },
-        { chrtId: 504, amount: 8, amountDiff: 8 },
-        { chrtId: 503, amount: 0, amountDiff: -4 },
+        {
+          chrtId: 501,
+          amount: 7,
+          amountDiff: 5,
+          warehouseId: MAIN_WAREHOUSE_ID,
+        },
+        {
+          chrtId: 504,
+          amount: 8,
+          amountDiff: 8,
+          warehouseId: MAIN_WAREHOUSE_ID,
+        },
+        {
+          chrtId: 503,
+          amount: 0,
+          amountDiff: -4,
+          warehouseId: KHIMKI_WAREHOUSE_ID,
+        },
       ]),
     );
     expect(result.diff).toHaveLength(3);
@@ -298,6 +321,24 @@ describe('ContentService', () => {
     expect(contentClient.post).not.toHaveBeenCalled();
   });
 
+  it('rejects removed cached listings without a warehouse ID', async () => {
+    readFileMock.mockResolvedValue(
+      ['баркод;склад;остаток', 'present-sku;Основной;4'].join('\n'),
+    );
+    listingsRedis.hGetAll.mockResolvedValue({
+      'present-sku': JSON.stringify({
+        chrtID: 501,
+        inStock: 4,
+        warehouseId: MAIN_WAREHOUSE_ID,
+      }),
+      'removed-sku': JSON.stringify({ chrtID: 502, inStock: 3 }),
+    });
+
+    await expect(app.get(ContentService).getStocksDiff()).rejects.toThrow(
+      'Missing warehouse ID for removed barcode removed-sku in listings cache',
+    );
+  });
+
   it('skips barcodes missing from listings and continues processing mapped stocks', async () => {
     readFileMock.mockResolvedValue(
       [
@@ -322,8 +363,18 @@ describe('ContentService', () => {
 
     expect(result).toEqual({
       diff: [
-        { chrtId: 501, amount: 7, amountDiff: 5 },
-        { chrtId: 504, amount: 8, amountDiff: 8 },
+        {
+          chrtId: 501,
+          amount: 7,
+          amountDiff: 5,
+          warehouseId: MAIN_WAREHOUSE_ID,
+        },
+        {
+          chrtId: 504,
+          amount: 8,
+          amountDiff: 8,
+          warehouseId: MAIN_WAREHOUSE_ID,
+        },
       ],
       toAdd: [
         {
@@ -347,10 +398,7 @@ describe('ContentService', () => {
 
   it('adds and removes stock entries in one Redis transaction', async () => {
     const toAdd: Array<
-      Record<
-        string,
-        { chrtID: number; inStock: number; warehouseId: number }
-      >
+      Record<string, { chrtID: number; inStock: number; warehouseId: number }>
     > = [
       {
         'new-sku': {

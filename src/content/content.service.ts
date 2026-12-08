@@ -55,7 +55,12 @@ interface CachedListing {
 }
 
 export interface StocksDiff {
-  diff: Array<{ chrtId: number; amount: number; amountDiff: number }>;
+  diff: Array<{
+    chrtId: number;
+    amount: number;
+    amountDiff: number;
+    warehouseId: number;
+  }>;
   toAdd: Array<
     Record<string, { chrtID: number; inStock: number; warehouseId: number }>
   >;
@@ -148,9 +153,7 @@ export class ContentService {
       const [skus, warehouseName, stock] = columns.map((column) =>
         column.trim(),
       );
-      const warehouse = WAREHOUSES.find(
-        ([, name]) => name === warehouseName,
-      );
+      const warehouse = WAREHOUSES.find(([, name]) => name === warehouseName);
       if (warehouse === undefined) {
         throw new Error(`Unknown warehouse on stock CSV row ${index + 2}`);
       }
@@ -190,21 +193,24 @@ export class ContentService {
           continue;
         }
 
-        diff.push({ chrtId: chrtID, amount: inStock, amountDiff: inStock });
+        diff.push({
+          chrtId: chrtID,
+          amount: inStock,
+          amountDiff: inStock,
+          warehouseId,
+        });
         toAdd.push({ [skus]: { chrtID, inStock, warehouseId } });
         continue;
       }
 
       const cached = parseCachedListing(skus, cachedValue);
-      if (
-        cached.inStock !== inStock ||
-        cached.warehouseId !== warehouseId
-      ) {
+      if (cached.inStock !== inStock || cached.warehouseId !== warehouseId) {
         if (cached.inStock !== inStock) {
           diff.push({
             chrtId: cached.chrtID,
             amount: inStock,
             amountDiff: inStock - cached.inStock,
+            warehouseId,
           });
         }
         toAdd.push({
@@ -216,10 +222,16 @@ export class ContentService {
     for (const [sku, cachedValue] of Object.entries(cachedStocks)) {
       if (!currentSkus.has(sku)) {
         const cached = parseCachedListing(sku, cachedValue);
+        if (cached.warehouseId === undefined) {
+          throw new Error(
+            `Missing warehouse ID for removed barcode ${sku} in listings cache`,
+          );
+        }
         diff.push({
           chrtId: cached.chrtID,
           amount: 0,
           amountDiff: -cached.inStock,
+          warehouseId: cached.warehouseId,
         });
         toRemove.push(sku);
       }

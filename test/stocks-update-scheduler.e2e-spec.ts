@@ -18,9 +18,6 @@ import { WAREHOUSES } from '../src/marketplace/marketplace.constants.js';
 
 const TARGET_CHRT_ID = 9001;
 const STOCKS_CSV_HEADER = 'баркод;склад;остаток';
-const WAREHOUSE_STOCK_URLS = WAREHOUSES.map(
-  ([id]) => `/api/v3/stocks/${id}`,
-);
 
 interface CsvStock {
   barcode: string;
@@ -54,7 +51,9 @@ async function readCsvStocks(): Promise<CsvStock[]> {
     const warehouseName = rawWarehouse.trim();
     const warehouse = WAREHOUSES.find(([, name]) => name === warehouseName);
     if (warehouse === undefined) {
-      throw new Error(`Unknown warehouse in stock CSV fixture: ${warehouseName}`);
+      throw new Error(
+        `Unknown warehouse in stock CSV fixture: ${warehouseName}`,
+      );
     }
 
     const parsedInStock = Number(rawInStock.trim());
@@ -260,13 +259,13 @@ describe('Stock update scheduler (e2e)', () => {
       }),
     );
     expect(marketplaceApi.put).toHaveBeenCalledTimes(1);
-    expect(WAREHOUSE_STOCK_URLS).toContain(
-      marketplaceApi.put.mock.calls[0]?.[0],
+    expect(marketplaceApi.put.mock.calls[0]?.[0]).toBe(
+      `/api/v3/stocks/${target.warehouseId}`,
     );
-    expect(marketplaceApi.put).toHaveBeenCalledWith(
-      expect.any(String),
-      { stocks: [{ chrtId: TARGET_CHRT_ID, amount: target.inStock }] },
-    );
+    expect(marketplaceApi.post).not.toHaveBeenCalled();
+    expect(marketplaceApi.put).toHaveBeenCalledWith(expect.any(String), {
+      stocks: [{ chrtId: TARGET_CHRT_ID, amount: target.inStock }],
+    });
   });
 
   it('reads the CSV every minute, updates Redis before Marketplace, and skips the next empty diff', async () => {
@@ -348,7 +347,8 @@ describe('Stock update scheduler (e2e)', () => {
 
     expect(csvRead).toHaveBeenCalledTimes(2);
     expect(putRequests).toHaveLength(1);
-    expect(WAREHOUSE_STOCK_URLS).toContain(putRequests[0]?.url);
+    expect(putRequests[0]?.url).toBe(`/api/v3/stocks/${target.warehouseId}`);
+    expect(marketplaceApi.post).not.toHaveBeenCalled();
     expect(putRequests[0]?.body).toEqual({
       stocks: [{ chrtId: TARGET_CHRT_ID, amount: 0 }],
     });
@@ -383,28 +383,14 @@ describe('Stock update scheduler (e2e)', () => {
       inStock: 1,
       warehouseId: target.warehouseId,
     });
-    const inventoryRequestTimes: number[] = [];
     const updateRequestTimes: number[] = [];
-    marketplaceApi.post.mockImplementation(
-      (_url: string, body: { chrtIds: number[] }) => {
-        inventoryRequestTimes.push(Date.now());
-        return of({
-          data: {
-            stocks: body.chrtIds.map((chrtId) => ({
-              chrtId,
-              amount: chrtId === TARGET_CHRT_ID ? 1 : 0,
-            })),
-          },
-        });
-      },
-    );
     marketplaceApi.put.mockImplementation(
       (
         _url: string,
         _body: { stocks: Array<{ chrtId: number; amount: number }> },
       ) => {
         updateRequestTimes.push(Date.now());
-        if (updateRequestTimes.length <= 12 * WAREHOUSES.length) {
+        if (updateRequestTimes.length <= 12) {
           return throwError(() => new Error('Temporary Marketplace failure'));
         }
 
@@ -430,52 +416,31 @@ describe('Stock update scheduler (e2e)', () => {
       await firstCsvRead.value;
     }
     await waitForIo();
-    await vi.advanceTimersByTimeAsync(
-      200 * (2 * WAREHOUSES.length - 1),
-    );
-    expect(inventoryRequestTimes).toHaveLength(WAREHOUSES.length);
-    expect(updateRequestTimes).toHaveLength(WAREHOUSES.length);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(marketplaceApi.post).not.toHaveBeenCalled();
+    expect(updateRequestTimes).toHaveLength(1);
 
     const retryDelaysMs = [
       3_000, 6_000, 12_000, 24_000, 48_000, 96_000, 192_000, 384_000, 768_000,
       1_536_000, 3_072_000, 3_600_000,
     ];
-    const cycleDurationMs = 200 * (2 * WAREHOUSES.length - 1);
-
     for (const [index, delayMs] of retryDelaysMs.entries()) {
       const completedRuns = index + 1;
       await vi.advanceTimersByTimeAsync(delayMs - 1);
-      expect(inventoryRequestTimes).toHaveLength(
-        completedRuns * WAREHOUSES.length,
-      );
+      expect(updateRequestTimes).toHaveLength(completedRuns);
 
       await vi.advanceTimersByTimeAsync(1);
-      await vi.advanceTimersByTimeAsync(cycleDurationMs);
-      expect(inventoryRequestTimes).toHaveLength(
-        (completedRuns + 1) * WAREHOUSES.length,
-      );
-      const expectedUpdateRequests =
-        index === retryDelaysMs.length - 1
-          ? retryDelaysMs.length * WAREHOUSES.length + 1
-          : (completedRuns + 1) * WAREHOUSES.length;
-      expect(updateRequestTimes).toHaveLength(expectedUpdateRequests);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(updateRequestTimes).toHaveLength(completedRuns + 1);
     }
 
     for (const [index, delayMs] of retryDelaysMs.entries()) {
-      const currentAttempt = index * WAREHOUSES.length;
-      const nextAttempt = (index + 1) * WAREHOUSES.length;
-      expect(
-        inventoryRequestTimes[nextAttempt]! -
-          inventoryRequestTimes[currentAttempt]!,
-      ).toBe(delayMs + cycleDurationMs);
-      expect(
-        updateRequestTimes[nextAttempt]! - updateRequestTimes[currentAttempt]!,
-      ).toBe(delayMs + cycleDurationMs);
+      expect(updateRequestTimes[index + 1]! - updateRequestTimes[index]!).toBe(
+        delayMs,
+      );
     }
 
     expect(csvRead).toHaveBeenCalledOnce();
-    expect(logError).toHaveBeenCalledTimes(
-      retryDelaysMs.length * WAREHOUSES.length,
-    );
+    expect(logError).toHaveBeenCalledTimes(retryDelaysMs.length);
   });
 });
