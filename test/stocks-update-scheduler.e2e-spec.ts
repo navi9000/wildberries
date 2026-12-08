@@ -17,13 +17,14 @@ import {
 import { WAREHOUSES } from '../src/marketplace/marketplace.constants.js';
 
 const TARGET_CHRT_ID = 9001;
-const STOCKS_CSV_HEADER = 'баркод;остаток';
+const STOCKS_CSV_HEADER = 'баркод;склад;остаток';
 const WAREHOUSE_STOCK_URLS = WAREHOUSES.map(
   ([id]) => `/api/v3/stocks/${id}`,
 );
 
 interface CsvStock {
   barcode: string;
+  warehouseId: number;
   inStock: number;
 }
 
@@ -41,15 +42,26 @@ async function readCsvStocks(): Promise<CsvStock[]> {
       return [];
     }
 
-    const [barcode, rawInStock] = row.split(';');
-    if (barcode === undefined || rawInStock === undefined) {
+    const [barcode, rawWarehouse, rawInStock] = row.split(';');
+    if (
+      barcode === undefined ||
+      rawWarehouse === undefined ||
+      rawInStock === undefined
+    ) {
       throw new Error('Invalid stock CSV row fixture');
+    }
+
+    const warehouseName = rawWarehouse.trim();
+    const warehouse = WAREHOUSES.find(([, name]) => name === warehouseName);
+    if (warehouse === undefined) {
+      throw new Error(`Unknown warehouse in stock CSV fixture: ${warehouseName}`);
     }
 
     const parsedInStock = Number(rawInStock.trim());
     return [
       {
         barcode: barcode.trim(),
+        warehouseId: warehouse[0],
         inStock: Number.isFinite(parsedInStock) ? parsedInStock : 0,
       },
     ];
@@ -226,7 +238,10 @@ describe('Stock update scheduler (e2e)', () => {
     const csvRead = vi
       .spyOn(contentService, 'getStocks')
       .mockImplementation(async () =>
-        (await getStocks()).filter(({ skus }) => skus === target.barcode),
+        (await getStocks()).filter(
+          ({ skus, warehouseId }) =>
+            skus === target.barcode && warehouseId === target.warehouseId,
+        ),
       );
 
     await vi.advanceTimersByTimeAsync(60_000);
@@ -241,6 +256,7 @@ describe('Stock update scheduler (e2e)', () => {
       JSON.stringify({
         chrtID: TARGET_CHRT_ID,
         inStock: target.inStock,
+        warehouseId: target.warehouseId,
       }),
     );
     expect(marketplaceApi.put).toHaveBeenCalledTimes(1);
@@ -267,11 +283,13 @@ describe('Stock update scheduler (e2e)', () => {
       [target.barcode]: JSON.stringify({
         chrtID: TARGET_CHRT_ID,
         inStock: target.inStock,
+        warehouseId: target.warehouseId,
       }),
     });
     redisClient.storedListings[removedBarcode] = JSON.stringify({
       chrtID: TARGET_CHRT_ID,
       inStock: 1,
+      warehouseId: target.warehouseId,
     });
     const putRequests: Array<{
       url: string;
@@ -308,7 +326,8 @@ describe('Stock update scheduler (e2e)', () => {
       .mockImplementation(async () => {
         redisClient.events.push('csv-read');
         return (await getStocks()).filter(
-          ({ skus }) => skus === target.barcode,
+          ({ skus, warehouseId }) =>
+            skus === target.barcode && warehouseId === target.warehouseId,
         );
       });
     redisClient.events.length = 0;
@@ -356,11 +375,13 @@ describe('Stock update scheduler (e2e)', () => {
       [target.barcode]: JSON.stringify({
         chrtID: TARGET_CHRT_ID,
         inStock: target.inStock,
+        warehouseId: target.warehouseId,
       }),
     });
     redisClient.storedListings['removed-sku'] = JSON.stringify({
       chrtID: TARGET_CHRT_ID,
       inStock: 1,
+      warehouseId: target.warehouseId,
     });
     const inventoryRequestTimes: number[] = [];
     const updateRequestTimes: number[] = [];
@@ -397,7 +418,10 @@ describe('Stock update scheduler (e2e)', () => {
     const csvRead = vi
       .spyOn(contentService, 'getStocks')
       .mockImplementation(async () =>
-        (await getStocks()).filter(({ skus }) => skus === target.barcode),
+        (await getStocks()).filter(
+          ({ skus, warehouseId }) =>
+            skus === target.barcode && warehouseId === target.warehouseId,
+        ),
       );
 
     await vi.advanceTimersByTimeAsync(60_000);

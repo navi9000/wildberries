@@ -15,6 +15,7 @@ import {
   LISTINGS_CACHE_KEY,
   LISTINGS_REDIS,
 } from './listings-cache.constants.js';
+import { WAREHOUSES } from '../marketplace/marketplace.constants.js';
 
 const CARDS_LIST_ENDPOINT = '/content/v2/get/cards/list';
 const DEFAULT_CURSOR_LIMIT = 100;
@@ -43,17 +44,21 @@ interface CardsListResponse {
 
 interface StockItem {
   skus: string;
+  warehouseId: number;
   inStock: number;
 }
 
 interface CachedListing {
   chrtID: number;
   inStock: number;
+  warehouseId: number | undefined;
 }
 
 export interface StocksDiff {
   diff: Array<{ chrtId: number; amount: number; amountDiff: number }>;
-  toAdd: Array<Record<string, { chrtID: number; inStock: number }>>;
+  toAdd: Array<
+    Record<string, { chrtID: number; inStock: number; warehouseId: number }>
+  >;
   toRemove: string[];
 }
 
@@ -81,16 +86,19 @@ function parseCachedListing(sku: string, value: string): CachedListing {
   }
 
   const listing = parsed as Record<string, unknown>;
+  const warehouseId = listing.warehouseId;
   if (
     typeof listing.chrtID !== 'number' ||
     !Number.isInteger(listing.chrtID) ||
     typeof listing.inStock !== 'number' ||
-    !Number.isFinite(listing.inStock)
+    !Number.isFinite(listing.inStock) ||
+    (warehouseId !== undefined &&
+      (typeof warehouseId !== 'number' || !Number.isInteger(warehouseId)))
   ) {
     throw new Error(`Invalid cached listing for barcode ${sku}`);
   }
 
-  return { chrtID: listing.chrtID, inStock: listing.inStock };
+  return { chrtID: listing.chrtID, inStock: listing.inStock, warehouseId };
 }
 
 @Injectable()
@@ -123,7 +131,7 @@ export class ContentService {
     }
 
     const [header, ...rows] = contents.split(/\r?\n/);
-    if (header?.trim() !== 'баркод;остаток') {
+    if (header?.trim() !== 'баркод;склад;остаток') {
       throw new Error('Invalid stock CSV header');
     }
 
@@ -133,18 +141,27 @@ export class ContentService {
       }
 
       const columns = row.split(';');
-      if (columns.length !== 2) {
+      if (columns.length !== 3) {
         throw new Error(`Invalid stock CSV row ${index + 2}`);
       }
 
-      const [skus, stock] = columns.map((column) => column.trim());
+      const [skus, warehouseName, stock] = columns.map((column) =>
+        column.trim(),
+      );
+      const warehouse = WAREHOUSES.find(
+        ([, name]) => name === warehouseName,
+      );
+      if (warehouse === undefined) {
+        throw new Error(`Unknown warehouse on stock CSV row ${index + 2}`);
+      }
+
       const parsedStock = Number(stock);
       const inStock = Number.isFinite(parsedStock) ? parsedStock : 0;
       if (!skus) {
         throw new Error(`Invalid stock CSV row ${index + 2}`);
       }
 
-      return [{ skus, inStock }];
+      return [{ skus, warehouseId: warehouse[0], inStock }];
     });
   }
 
@@ -158,11 +175,10 @@ export class ContentService {
     const listings = newStocks.length > 0 ? await this.getAllListings() : {};
 
     const diff: StocksDiff['diff'] = [];
-    const toAdd: Array<Record<string, { chrtID: number; inStock: number }>> =
-      [];
+    const toAdd: StocksDiff['toAdd'] = [];
     const toRemove: string[] = [];
 
-    for (const { skus, inStock } of stocks) {
+    for (const { skus, inStock, warehouseId } of stocks) {
       const cachedValue = cachedStocks[skus];
       if (cachedValue === undefined) {
         const chrtID = listings[skus];
@@ -175,18 +191,25 @@ export class ContentService {
         }
 
         diff.push({ chrtId: chrtID, amount: inStock, amountDiff: inStock });
-        toAdd.push({ [skus]: { chrtID, inStock } });
+        toAdd.push({ [skus]: { chrtID, inStock, warehouseId } });
         continue;
       }
 
       const cached = parseCachedListing(skus, cachedValue);
-      if (cached.inStock !== inStock) {
-        diff.push({
-          chrtId: cached.chrtID,
-          amount: inStock,
-          amountDiff: inStock - cached.inStock,
+      if (
+        cached.inStock !== inStock ||
+        cached.warehouseId !== warehouseId
+      ) {
+        if (cached.inStock !== inStock) {
+          diff.push({
+            chrtId: cached.chrtID,
+            amount: inStock,
+            amountDiff: inStock - cached.inStock,
+          });
+        }
+        toAdd.push({
+          [skus]: { chrtID: cached.chrtID, inStock, warehouseId },
         });
-        toAdd.push({ [skus]: { chrtID: cached.chrtID, inStock } });
       }
     }
 
