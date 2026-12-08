@@ -223,9 +223,12 @@ export class ContentService {
       if (!currentSkus.has(sku)) {
         const cached = parseCachedListing(sku, cachedValue);
         if (cached.warehouseId === undefined) {
-          throw new Error(
+          Logger.error(
             `Missing warehouse ID for removed barcode ${sku} in listings cache`,
+            undefined,
+            ContentService.name,
           );
+          continue;
         }
         diff.push({
           chrtId: cached.chrtID,

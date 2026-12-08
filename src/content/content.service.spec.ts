@@ -321,9 +321,9 @@ describe('ContentService', () => {
     expect(contentClient.post).not.toHaveBeenCalled();
   });
 
-  it('rejects removed cached listings without a warehouse ID', async () => {
+  it('preserves removed cached listings without a warehouse ID and continues valid diffs', async () => {
     readFileMock.mockResolvedValue(
-      ['баркод;склад;остаток', 'present-sku;Основной;4'].join('\n'),
+      ['баркод;склад;остаток', 'present-sku;Основной;8'].join('\n'),
     );
     listingsRedis.hGetAll.mockResolvedValue({
       'present-sku': JSON.stringify({
@@ -331,12 +331,29 @@ describe('ContentService', () => {
         inStock: 4,
         warehouseId: MAIN_WAREHOUSE_ID,
       }),
-      'removed-sku': JSON.stringify({ chrtID: 502, inStock: 3 }),
+      '2047646000320': JSON.stringify({ chrtID: 502, inStock: 3 }),
     });
 
-    await expect(app.get(ContentService).getStocksDiff()).rejects.toThrow(
-      'Missing warehouse ID for removed barcode removed-sku in listings cache',
-    );
+    const result = await app.get(ContentService).getStocksDiff();
+
+    expect(result.diff).toEqual([
+      {
+        chrtId: 501,
+        amount: 8,
+        amountDiff: 4,
+        warehouseId: MAIN_WAREHOUSE_ID,
+      },
+    ]);
+    expect(result.toAdd).toEqual([
+      {
+        'present-sku': {
+          chrtID: 501,
+          inStock: 8,
+          warehouseId: MAIN_WAREHOUSE_ID,
+        },
+      },
+    ]);
+    expect(result.toRemove).toEqual([]);
   });
 
   it('skips barcodes missing from listings and continues processing mapped stocks', async () => {

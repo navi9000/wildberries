@@ -205,6 +205,55 @@ describe('Stock update scheduler (e2e)', () => {
     return app;
   }
 
+  it('reports a removed legacy listing but continues updating known warehouses', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T13:00:00.000Z'));
+    const currentWarehouseId = WAREHOUSES[0][0];
+    const legacyListing = JSON.stringify({ chrtID: 9010, inStock: 3 });
+    const redisClient = createRedisClient({
+      '2047646000320': legacyListing,
+      'current-sku': JSON.stringify({
+        chrtID: 9011,
+        inStock: 3,
+        warehouseId: currentWarehouseId,
+      }),
+    });
+    const logError = vi.spyOn(Logger, 'error').mockImplementation(() => {});
+    const application = await createApplication(redisClient);
+    vi.spyOn(application.get(ContentService), 'getStocks').mockResolvedValue([
+      {
+        skus: 'current-sku',
+        warehouseId: currentWarehouseId,
+        inStock: 8,
+      },
+    ]);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await waitForIo();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(redisClient.storedListings['2047646000320']).toBe(legacyListing);
+    expect(redisClient.storedListings['current-sku']).toBe(
+      JSON.stringify({
+        chrtID: 9011,
+        inStock: 8,
+        warehouseId: currentWarehouseId,
+      }),
+    );
+    expect(marketplaceApi.post).not.toHaveBeenCalled();
+    expect(marketplaceApi.put).toHaveBeenCalledWith(
+      `/api/v3/stocks/${currentWarehouseId}`,
+      { stocks: [{ chrtId: 9011, amount: 8 }] },
+    );
+    expect(logError).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Missing warehouse ID for removed barcode 2047646000320 in listings cache',
+      ),
+      undefined,
+      ContentService.name,
+    );
+  });
+
   it('replaces startup zero stock values in Redis with CSV values on the first scheduled run', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-07T13:00:00.000Z'));
