@@ -14,8 +14,8 @@ import { of } from 'rxjs';
 import { CONTENT_API } from '../http-clients/http-clients.module.js';
 import { WAREHOUSES } from '../marketplace/marketplace.constants.js';
 import { ContentService } from './content.service.js';
-import { LISTINGS_CACHE_KEY } from './listings-cache.js';
 import { REDIS_CLIENT } from '../redis/redis.module.js';
+import { getListingsKey } from '../redis/redis.constants.js';
 
 const MAIN_WAREHOUSE_ID = WAREHOUSES[0][0];
 const KHIMKI_WAREHOUSE_ID = WAREHOUSES[1][0];
@@ -279,7 +279,7 @@ describe('ContentService', () => {
       },
     ]);
     expect(result.toRemove).toEqual(['removed-sku']);
-    expect(listingsRedis.hGetAll).toHaveBeenCalledWith(LISTINGS_CACHE_KEY);
+    expect(listingsRedis.hGetAll).toHaveBeenCalledWith(getListingsKey());
     expect(contentClient.post).toHaveBeenCalledOnce();
   });
 
@@ -471,7 +471,7 @@ describe('ContentService', () => {
 
     expect(operations).toEqual(['multi', 'hSet', 'hDel', 'exec']);
     expect(completed).toBe(false);
-    expect(redisTransaction.hSet).toHaveBeenCalledWith(LISTINGS_CACHE_KEY, {
+    expect(redisTransaction.hSet).toHaveBeenCalledWith(getListingsKey(), {
       'new-sku': JSON.stringify({
         chrtID: 504,
         inStock: 8,
@@ -484,7 +484,7 @@ describe('ContentService', () => {
       }),
     });
     expect(redisTransaction.hDel).toHaveBeenCalledWith(
-      LISTINGS_CACHE_KEY,
+      getListingsKey(),
       toRemove,
     );
 

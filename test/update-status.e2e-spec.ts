@@ -7,8 +7,8 @@ import {
   CONTENT_API,
   MARKETPLACE_API,
 } from '../src/http-clients/http-clients.module.js';
-import { STOCK_UPDATE_STATUS_KEY } from '../src/marketplace/marketplace.constants.js';
 import { REDIS_CLIENT } from '../src/redis/redis.module.js';
+import { getStocksUpdateStatusKey } from '../src/redis/redis.constants.js';
 
 function createRedisClient(updateStatus: string | null) {
   let isOpen = false;
@@ -25,7 +25,7 @@ function createRedisClient(updateStatus: string | null) {
       isOpen = false;
     }),
     get: vi.fn(async (key: string) =>
-      key === STOCK_UPDATE_STATUS_KEY ? updateStatus : null,
+      key === getStocksUpdateStatusKey() ? updateStatus : null,
     ),
     hGetAll: vi.fn(async () => ({
       'cached-sku': JSON.stringify({ chrtID: 1, inStock: 0 }),
@@ -114,7 +114,7 @@ describe('Update status page (e2e)', () => {
       .expect(200)
       .expect('Content-Type', /text\/html/);
 
-    expect(redisClient.get).toHaveBeenCalledWith(STOCK_UPDATE_STATUS_KEY);
+    expect(redisClient.get).toHaveBeenCalledWith(getStocksUpdateStatusKey());
     expect(response.text).toContain('Последнее обновление');
     expect(response.text).toContain('Успешных обновлений');
     expect(response.text).toContain('Список неудачных элементов');

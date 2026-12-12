@@ -28,26 +28,6 @@ function createRedisClient(initialListings: Record<string, string> = {}) {
       Object.assign(storedListings, listings);
       return Object.keys(listings).length;
     }),
-    del: vi.fn(async (key: string) => {
-      if (key !== 'wildberries:warehouses:ids') {
-        return 0;
-      }
-
-      const hadWarehouseIds = storedWarehouseIds.size > 0;
-      storedWarehouseIds.clear();
-      return hadWarehouseIds ? 1 : 0;
-    }),
-    sAdd: vi.fn(async (key: string, ids: string | string[]) => {
-      if (key !== 'wildberries:warehouses:ids') {
-        return 0;
-      }
-
-      const initialSize = storedWarehouseIds.size;
-      for (const id of Array.isArray(ids) ? ids : [ids]) {
-        storedWarehouseIds.add(id);
-      }
-      return storedWarehouseIds.size - initialSize;
-    }),
   };
 }
 

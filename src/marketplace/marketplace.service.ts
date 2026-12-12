@@ -7,8 +7,8 @@ import { firstValueFrom } from 'rxjs';
 import type { StocksDiff } from '../content/content.service.js';
 import { MARKETPLACE_API } from '../http-clients/http-clients.module.js';
 import { requestWithLogging } from '../http-clients/request-with-logging.js';
-import { STOCK_UPDATE_STATUS_KEY } from './marketplace.constants.js';
 import { REDIS_CLIENT } from '../redis/redis.module.js';
+import { getStocksUpdateStatusKey } from '../redis/redis.constants.js';
 
 const WAREHOUSES_ENDPOINT = '/api/v3/warehouses';
 const STOCKS_ENDPOINT = '/api/v3/stocks';
@@ -182,7 +182,7 @@ export class MarketplaceService {
     }
 
     await this.redis.set(
-      STOCK_UPDATE_STATUS_KEY,
+      getStocksUpdateStatusKey(),
       JSON.stringify({ lastRunAt, updatedPositions, errors }),
     );
 

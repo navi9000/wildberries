@@ -6,13 +6,13 @@ import { Test } from '@nestjs/testing';
 import { of, throwError } from 'rxjs';
 import { AppModule } from '../src/app.module.js';
 import { ContentService } from '../src/content/content.service.js';
-import { LISTINGS_CACHE_KEY } from '../src/content/listings-cache.js';
 import {
   CONTENT_API,
   MARKETPLACE_API,
 } from '../src/http-clients/http-clients.module.js';
 import { WAREHOUSES } from '../src/marketplace/marketplace.constants.js';
 import { REDIS_CLIENT } from '../src/redis/redis.module.js';
+import { getListingsKey } from '../src/redis/redis.constants.js';
 
 const TARGET_CHRT_ID = 9001;
 const STOCKS_CSV_HEADER = 'баркод;склад;остаток';
@@ -82,10 +82,10 @@ function createRedisClient(initialListings: Record<string, string>) {
       isOpen = false;
     }),
     hGetAll: vi.fn(async (key: string) =>
-      key === LISTINGS_CACHE_KEY ? { ...storedListings } : {},
+      key === getListingsKey() ? { ...storedListings } : {},
     ),
     hSet: vi.fn(async (key: string, listings: Record<string, string>) => {
-      if (key !== LISTINGS_CACHE_KEY) {
+      if (key !== getListingsKey()) {
         return 0;
       }
 
@@ -102,12 +102,12 @@ function createRedisClient(initialListings: Record<string, string>) {
       const commands: Array<() => void> = [];
       return {
         hSet: vi.fn((key: string, listings: Record<string, string>) => {
-          if (key === LISTINGS_CACHE_KEY) {
+          if (key === getListingsKey()) {
             commands.push(() => Object.assign(storedListings, listings));
           }
         }),
         hDel: vi.fn((key: string, barcodes: string[]) => {
-          if (key === LISTINGS_CACHE_KEY) {
+          if (key === getListingsKey()) {
             commands.push(() => {
               for (const barcode of barcodes) {
                 delete storedListings[barcode];

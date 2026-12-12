@@ -2,7 +2,6 @@ import { INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { of, throwError } from 'rxjs';
 import { AppModule } from '../src/app.module.js';
-import { LISTINGS_CACHE_KEY } from '../src/content/listings-cache.js';
 import {
   CONTENT_API,
   MARKETPLACE_API,
@@ -10,9 +9,11 @@ import {
 import { WAREHOUSES } from '../src/marketplace/marketplace.constants.js';
 import { MarketplaceService } from '../src/marketplace/marketplace.service.js';
 import { REDIS_CLIENT } from '../src/redis/redis.module.js';
+import {
+  getListingsKey,
+  getStocksUpdateStatusKey,
+} from '../src/redis/redis.constants.js';
 
-const STOCK_UPDATE_STATUS_KEY = 'wildberries:stocks:update:status';
-const WAREHOUSE_IDS_KEY = 'wildberries:warehouses:ids';
 const FIRST_WAREHOUSE_ID = WAREHOUSES[0][0];
 const SECOND_WAREHOUSE_ID = WAREHOUSES[1][0];
 
@@ -31,7 +32,7 @@ function createRedisClient() {
       isOpen = false;
     }),
     hGetAll: vi.fn(async (key: string) =>
-      key === LISTINGS_CACHE_KEY
+      key === getListingsKey()
         ? {
             'cached-sku': JSON.stringify({ chrtID: 1, inStock: 0 }),
           }
@@ -48,7 +49,7 @@ function createRedisClient() {
 }
 
 function readUpdateStatus(values: Map<string, string>) {
-  const serializedStatus = values.get(STOCK_UPDATE_STATUS_KEY);
+  const serializedStatus = values.get(getStocksUpdateStatusKey());
   if (serializedStatus === undefined) {
     throw new Error('Stock update status was not saved to Redis');
   }
@@ -180,9 +181,6 @@ describe('Marketplace stocks update (e2e)', () => {
           body: { stocks: [{ chrtId: 100, amount: 2 }] },
         },
       ]);
-      expect(redisClient.client.sMembers).not.toHaveBeenCalledWith(
-        WAREHOUSE_IDS_KEY,
-      );
       expect(random).not.toHaveBeenCalled();
       expect(requestTimes).toHaveLength(2);
       expect(
@@ -191,7 +189,7 @@ describe('Marketplace stocks update (e2e)', () => {
           .every((time, index) => time - requestTimes[index] >= 200),
       ).toBe(true);
 
-      expect(redisClient.values.has(STOCK_UPDATE_STATUS_KEY)).toBe(true);
+      expect(redisClient.values.has(getStocksUpdateStatusKey())).toBe(true);
       const status = readUpdateStatus(redisClient.values);
       expect(status.updatedPositions).toBe(2);
       expect(status.errors).toEqual([]);

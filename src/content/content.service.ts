@@ -11,9 +11,9 @@ import type { RedisClientType } from 'redis';
 import { firstValueFrom } from 'rxjs';
 import { CONTENT_API } from '../http-clients/http-clients.module.js';
 import { requestWithLogging } from '../http-clients/request-with-logging.js';
-import { LISTINGS_CACHE_KEY } from './listings-cache.constants.js';
 import { WAREHOUSES } from '../marketplace/marketplace.constants.js';
 import { REDIS_CLIENT } from '../redis/redis.module.js';
+import { getListingsKey } from '../redis/redis.constants.js';
 
 const CARDS_LIST_ENDPOINT = '/content/v2/get/cards/list';
 const DEFAULT_CURSOR_LIMIT = 100;
@@ -168,7 +168,7 @@ export class ContentService {
 
   async getStocksDiff(): Promise<StocksDiff> {
     const stocks = await this.getStocks();
-    const cachedStocks = await this.redis.hGetAll(LISTINGS_CACHE_KEY);
+    const cachedStocks = await this.redis.hGetAll(getListingsKey());
     const currentSkus = new Set(stocks.map(({ skus }) => skus));
     const newStocks = stocks.filter(
       ({ skus }) => !Object.prototype.hasOwnProperty.call(cachedStocks, skus),
@@ -260,10 +260,10 @@ export class ContentService {
 
     const transaction = this.redis.multi();
     if (Object.keys(listings).length > 0) {
-      transaction.hSet(LISTINGS_CACHE_KEY, listings);
+      transaction.hSet(getListingsKey(), listings);
     }
     if (toRemove.length > 0) {
-      transaction.hDel(LISTINGS_CACHE_KEY, toRemove);
+      transaction.hDel(getListingsKey(), toRemove);
     }
     await transaction.exec();
   }

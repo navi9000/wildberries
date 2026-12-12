@@ -4,11 +4,9 @@ import {
   type OnApplicationBootstrap,
 } from '@nestjs/common';
 import { type RedisClientType } from 'redis';
-import { LISTINGS_CACHE_KEY } from './listings-cache.constants.js';
 import { ContentService } from './content.service.js';
 import { REDIS_CLIENT } from '../redis/redis.module.js';
-
-export { LISTINGS_CACHE_KEY } from './listings-cache.constants.js';
+import { getListingsKey } from '../redis/redis.constants.js';
 
 @Injectable()
 export class ListingsCacheInitializer implements OnApplicationBootstrap {
@@ -19,7 +17,7 @@ export class ListingsCacheInitializer implements OnApplicationBootstrap {
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
-    const cachedListings = await this.redis.hGetAll(LISTINGS_CACHE_KEY);
+    const cachedListings = await this.redis.hGetAll(getListingsKey());
     if (Object.keys(cachedListings).length > 0) {
       return;
     }
@@ -32,7 +30,7 @@ export class ListingsCacheInitializer implements OnApplicationBootstrap {
           JSON.stringify({ chrtID: chrtID, inStock: 0 }),
         ]),
       );
-      await this.redis.hSet(LISTINGS_CACHE_KEY, stringListings);
+      await this.redis.hSet(getListingsKey(), stringListings);
     }
   }
 }
