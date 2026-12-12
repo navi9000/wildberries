@@ -14,13 +14,14 @@ import {
   CONTENT_API,
   MARKETPLACE_API,
 } from '../src/http-clients/http-clients.module.js';
-import { WAREHOUSE_IDS_KEY } from '../src/marketplace/marketplace-warehouses-cache.js';
+import { WAREHOUSES } from '../src/marketplace/marketplace.constants.js';
 
 const TARGET_CHRT_ID = 9001;
-const STOCKS_CSV_HEADER = 'баркод;остаток';
+const STOCKS_CSV_HEADER = 'баркод;склад;остаток';
 
 interface CsvStock {
   barcode: string;
+  warehouseId: number;
   inStock: number;
 }
 
@@ -38,15 +39,28 @@ async function readCsvStocks(): Promise<CsvStock[]> {
       return [];
     }
 
-    const [barcode, rawInStock] = row.split(';');
-    if (barcode === undefined || rawInStock === undefined) {
+    const [barcode, rawWarehouse, rawInStock] = row.split(';');
+    if (
+      barcode === undefined ||
+      rawWarehouse === undefined ||
+      rawInStock === undefined
+    ) {
       throw new Error('Invalid stock CSV row fixture');
+    }
+
+    const warehouseName = rawWarehouse.trim();
+    const warehouse = WAREHOUSES.find(([, name]) => name === warehouseName);
+    if (warehouse === undefined) {
+      throw new Error(
+        `Unknown warehouse in stock CSV fixture: ${warehouseName}`,
+      );
     }
 
     const parsedInStock = Number(rawInStock.trim());
     return [
       {
         barcode: barcode.trim(),
+        warehouseId: warehouse[0],
         inStock: Number.isFinite(parsedInStock) ? parsedInStock : 0,
       },
     ];
@@ -55,7 +69,6 @@ async function readCsvStocks(): Promise<CsvStock[]> {
 
 function createRedisClient(initialListings: Record<string, string>) {
   const storedListings = { ...initialListings };
-  const warehouseIds = new Set<string>();
   const values = new Map<string, string>();
   const events: string[] = [];
   let isOpen = false;
@@ -113,36 +126,13 @@ function createRedisClient(initialListings: Record<string, string>) {
         }),
       };
     }),
-    del: vi.fn(async (key: string) => {
-      if (key !== WAREHOUSE_IDS_KEY) {
-        return 0;
-      }
-
-      const hadValues = warehouseIds.size > 0;
-      warehouseIds.clear();
-      return hadValues ? 1 : 0;
-    }),
-    sAdd: vi.fn(async (key: string, ids: string | string[]) => {
-      if (key !== WAREHOUSE_IDS_KEY) {
-        return 0;
-      }
-
-      const initialSize = warehouseIds.size;
-      for (const id of Array.isArray(ids) ? ids : [ids]) {
-        warehouseIds.add(id);
-      }
-      return warehouseIds.size - initialSize;
-    }),
-    sMembers: vi.fn(async (key: string) =>
-      key === WAREHOUSE_IDS_KEY ? [...warehouseIds] : [],
-    ),
     set: vi.fn(async (key: string, value: string) => {
       values.set(key, value);
       return 'OK';
     }),
   };
 
-  return { client, events, storedListings, warehouseIds, values };
+  return { client, events, storedListings, values };
 }
 
 describe('Stock update scheduler (e2e)', () => {
@@ -215,6 +205,55 @@ describe('Stock update scheduler (e2e)', () => {
     return app;
   }
 
+  it('reports a removed legacy listing but continues updating known warehouses', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T13:00:00.000Z'));
+    const currentWarehouseId = WAREHOUSES[0][0];
+    const legacyListing = JSON.stringify({ chrtID: 9010, inStock: 3 });
+    const redisClient = createRedisClient({
+      '2047646000320': legacyListing,
+      'current-sku': JSON.stringify({
+        chrtID: 9011,
+        inStock: 3,
+        warehouseId: currentWarehouseId,
+      }),
+    });
+    const logError = vi.spyOn(Logger, 'error').mockImplementation(() => {});
+    const application = await createApplication(redisClient);
+    vi.spyOn(application.get(ContentService), 'getStocks').mockResolvedValue([
+      {
+        skus: 'current-sku',
+        warehouseId: currentWarehouseId,
+        inStock: 8,
+      },
+    ]);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await waitForIo();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(redisClient.storedListings['2047646000320']).toBe(legacyListing);
+    expect(redisClient.storedListings['current-sku']).toBe(
+      JSON.stringify({
+        chrtID: 9011,
+        inStock: 8,
+        warehouseId: currentWarehouseId,
+      }),
+    );
+    expect(marketplaceApi.post).not.toHaveBeenCalled();
+    expect(marketplaceApi.put).toHaveBeenCalledWith(
+      `/api/v3/stocks/${currentWarehouseId}`,
+      { stocks: [{ chrtId: 9011, amount: 8 }] },
+    );
+    expect(logError).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Missing warehouse ID for removed barcode 2047646000320 in listings cache',
+      ),
+      undefined,
+      ContentService.name,
+    );
+  });
+
   it('replaces startup zero stock values in Redis with CSV values on the first scheduled run', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-07T13:00:00.000Z'));
@@ -247,7 +286,10 @@ describe('Stock update scheduler (e2e)', () => {
     const csvRead = vi
       .spyOn(contentService, 'getStocks')
       .mockImplementation(async () =>
-        (await getStocks()).filter(({ skus }) => skus === target.barcode),
+        (await getStocks()).filter(
+          ({ skus, warehouseId }) =>
+            skus === target.barcode && warehouseId === target.warehouseId,
+        ),
       );
 
     await vi.advanceTimersByTimeAsync(60_000);
@@ -262,12 +304,17 @@ describe('Stock update scheduler (e2e)', () => {
       JSON.stringify({
         chrtID: TARGET_CHRT_ID,
         inStock: target.inStock,
+        warehouseId: target.warehouseId,
       }),
     );
-    expect(marketplaceApi.put).toHaveBeenCalledWith(
-      '/api/v3/stocks/123',
-      { stocks: [{ chrtId: TARGET_CHRT_ID, amount: target.inStock }] },
+    expect(marketplaceApi.put).toHaveBeenCalledTimes(1);
+    expect(marketplaceApi.put.mock.calls[0]?.[0]).toBe(
+      `/api/v3/stocks/${target.warehouseId}`,
     );
+    expect(marketplaceApi.post).not.toHaveBeenCalled();
+    expect(marketplaceApi.put).toHaveBeenCalledWith(expect.any(String), {
+      stocks: [{ chrtId: TARGET_CHRT_ID, amount: target.inStock }],
+    });
   });
 
   it('reads the CSV every minute, updates Redis before Marketplace, and skips the next empty diff', async () => {
@@ -284,11 +331,13 @@ describe('Stock update scheduler (e2e)', () => {
       [target.barcode]: JSON.stringify({
         chrtID: TARGET_CHRT_ID,
         inStock: target.inStock,
+        warehouseId: target.warehouseId,
       }),
     });
     redisClient.storedListings[removedBarcode] = JSON.stringify({
       chrtID: TARGET_CHRT_ID,
       inStock: 1,
+      warehouseId: target.warehouseId,
     });
     const putRequests: Array<{
       url: string;
@@ -325,7 +374,8 @@ describe('Stock update scheduler (e2e)', () => {
       .mockImplementation(async () => {
         redisClient.events.push('csv-read');
         return (await getStocks()).filter(
-          ({ skus }) => skus === target.barcode,
+          ({ skus, warehouseId }) =>
+            skus === target.barcode && warehouseId === target.warehouseId,
         );
       });
     redisClient.events.length = 0;
@@ -345,12 +395,12 @@ describe('Stock update scheduler (e2e)', () => {
     await waitForIo();
 
     expect(csvRead).toHaveBeenCalledTimes(2);
-    expect(putRequests).toEqual([
-      {
-        url: '/api/v3/stocks/123',
-        body: { stocks: [{ chrtId: TARGET_CHRT_ID, amount: 0 }] },
-      },
-    ]);
+    expect(putRequests).toHaveLength(1);
+    expect(putRequests[0]?.url).toBe(`/api/v3/stocks/${target.warehouseId}`);
+    expect(marketplaceApi.post).not.toHaveBeenCalled();
+    expect(putRequests[0]?.body).toEqual({
+      stocks: [{ chrtId: TARGET_CHRT_ID, amount: 0 }],
+    });
     expect(storedTargetAtUpdate).toEqual([undefined]);
     expect(redisClient.events.indexOf('csv-read')).toBeLessThan(
       redisClient.events.indexOf('redis-populated'),
@@ -374,27 +424,15 @@ describe('Stock update scheduler (e2e)', () => {
       [target.barcode]: JSON.stringify({
         chrtID: TARGET_CHRT_ID,
         inStock: target.inStock,
+        warehouseId: target.warehouseId,
       }),
     });
     redisClient.storedListings['removed-sku'] = JSON.stringify({
       chrtID: TARGET_CHRT_ID,
       inStock: 1,
+      warehouseId: target.warehouseId,
     });
-    const inventoryRequestTimes: number[] = [];
     const updateRequestTimes: number[] = [];
-    marketplaceApi.post.mockImplementation(
-      (_url: string, body: { chrtIds: number[] }) => {
-        inventoryRequestTimes.push(Date.now());
-        return of({
-          data: {
-            stocks: body.chrtIds.map((chrtId) => ({
-              chrtId,
-              amount: chrtId === TARGET_CHRT_ID ? 1 : 0,
-            })),
-          },
-        });
-      },
-    );
     marketplaceApi.put.mockImplementation(
       (
         _url: string,
@@ -415,7 +453,10 @@ describe('Stock update scheduler (e2e)', () => {
     const csvRead = vi
       .spyOn(contentService, 'getStocks')
       .mockImplementation(async () =>
-        (await getStocks()).filter(({ skus }) => skus === target.barcode),
+        (await getStocks()).filter(
+          ({ skus, warehouseId }) =>
+            skus === target.barcode && warehouseId === target.warehouseId,
+        ),
       );
 
     await vi.advanceTimersByTimeAsync(60_000);
@@ -424,30 +465,31 @@ describe('Stock update scheduler (e2e)', () => {
       await firstCsvRead.value;
     }
     await waitForIo();
-    await vi.advanceTimersByTimeAsync(200);
-    expect(inventoryRequestTimes).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(marketplaceApi.post).not.toHaveBeenCalled();
     expect(updateRequestTimes).toHaveLength(1);
 
     const retryDelaysMs = [
       3_000, 6_000, 12_000, 24_000, 48_000, 96_000, 192_000, 384_000, 768_000,
       1_536_000, 3_072_000, 3_600_000,
     ];
-
     for (const [index, delayMs] of retryDelaysMs.entries()) {
-      const expectedAttempts = index + 2;
+      const completedRuns = index + 1;
       await vi.advanceTimersByTimeAsync(delayMs - 1);
-      expect(inventoryRequestTimes).toHaveLength(expectedAttempts - 1);
+      expect(updateRequestTimes).toHaveLength(completedRuns);
 
       await vi.advanceTimersByTimeAsync(1);
-      expect(inventoryRequestTimes).toHaveLength(expectedAttempts);
-      await vi.advanceTimersByTimeAsync(200);
-      expect(updateRequestTimes).toHaveLength(expectedAttempts);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(updateRequestTimes).toHaveLength(completedRuns + 1);
     }
 
-    expect(updateRequestTimes[1]! - updateRequestTimes[0]!).toBe(3_200);
-    expect(updateRequestTimes[2]! - updateRequestTimes[1]!).toBe(6_200);
-    expect(updateRequestTimes[12]! - updateRequestTimes[11]!).toBe(3_600_200);
+    for (const [index, delayMs] of retryDelaysMs.entries()) {
+      expect(updateRequestTimes[index + 1]! - updateRequestTimes[index]!).toBe(
+        delayMs,
+      );
+    }
+
     expect(csvRead).toHaveBeenCalledOnce();
-    expect(logError).toHaveBeenCalledTimes(12);
+    expect(logError).toHaveBeenCalledTimes(retryDelaysMs.length);
   });
 });

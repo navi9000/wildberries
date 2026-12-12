@@ -12,14 +12,17 @@ import { BadRequestException } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { of } from 'rxjs';
 import { CONTENT_API } from '../http-clients/http-clients.module.js';
-import { ContentService, StocksDiff } from './content.service.js';
+import { WAREHOUSES } from '../marketplace/marketplace.constants.js';
+import { ContentService } from './content.service.js';
 import { LISTINGS_CACHE_KEY, LISTINGS_REDIS } from './listings-cache.js';
 
+const MAIN_WAREHOUSE_ID = WAREHOUSES[0][0];
+const KHIMKI_WAREHOUSE_ID = WAREHOUSES[1][0];
 const stocksCsv = [
-  'баркод;остаток',
-  '2043496928494;194',
-  '2022981930624;69',
-  '2085667241704;0',
+  'баркод;склад;остаток',
+  '2043496928494;Основной;194',
+  '2022981930624;Химки;69',
+  '2085667241704;Основной;0',
 ].join('\n');
 
 const cardsResponse = {
@@ -122,20 +125,34 @@ describe('ContentService', () => {
     );
   });
 
-  it('reads SKU and numeric stock values from csv/stocks.csv', async () => {
+  it('reads SKU, warehouse ID, and numeric stock values from csv/stocks.csv', async () => {
     const service = app.get(ContentService);
 
     const stocks = await service.getStocks();
 
     expect(stocks.slice(0, 2)).toEqual([
-      { skus: '2043496928494', inStock: 194 },
-      { skus: '2022981930624', inStock: 69 },
+      {
+        skus: '2043496928494',
+        warehouseId: MAIN_WAREHOUSE_ID,
+        inStock: 194,
+      },
+      {
+        skus: '2022981930624',
+        warehouseId: KHIMKI_WAREHOUSE_ID,
+        inStock: 69,
+      },
     ]);
-    expect(stocks).toContainEqual({ skus: '2085667241704', inStock: 0 });
+    expect(stocks).toContainEqual({
+      skus: '2085667241704',
+      warehouseId: MAIN_WAREHOUSE_ID,
+      inStock: 0,
+    });
     expect(
       stocks.every(
-        ({ skus, inStock }) =>
-          typeof skus === 'string' && typeof inStock === 'number',
+        ({ skus, warehouseId, inStock }) =>
+          typeof skus === 'string' &&
+          typeof warehouseId === 'number' &&
+          typeof inStock === 'number',
       ),
     ).toBe(true);
     expect(contentClient.post).not.toHaveBeenCalled();
@@ -156,31 +173,60 @@ describe('ContentService', () => {
   });
 
   it('uses zero when a CSV row has an empty stock column', async () => {
-    readFileMock.mockResolvedValue('баркод;остаток\nempty-stock-sku;');
+    readFileMock.mockResolvedValue(
+      'баркод;склад;остаток\nempty-stock-sku;Основной;',
+    );
     const stocks = await app.get(ContentService).getStocks();
 
-    expect(stocks).toEqual([{ skus: 'empty-stock-sku', inStock: 0 }]);
+    expect(stocks).toEqual([
+      {
+        skus: 'empty-stock-sku',
+        warehouseId: MAIN_WAREHOUSE_ID,
+        inStock: 0,
+      },
+    ]);
   });
 
   it('uses zero when a CSV row has a non-numeric stock value', async () => {
     readFileMock.mockResolvedValue(
-      'баркод;остаток\nnon-numeric-stock-sku;not-a-number',
+      'баркод;склад;остаток\nnon-numeric-stock-sku;Основной;not-a-number',
     );
     const stocks = await app.get(ContentService).getStocks();
 
-    expect(stocks).toEqual([{ skus: 'non-numeric-stock-sku', inStock: 0 }]);
+    expect(stocks).toEqual([
+      {
+        skus: 'non-numeric-stock-sku',
+        warehouseId: MAIN_WAREHOUSE_ID,
+        inStock: 0,
+      },
+    ]);
   });
 
   it('returns stock changes, new barcodes, and removed barcodes against Redis', async () => {
     readFileMock.mockResolvedValue(
-      ['баркод;остаток', 'changed-sku;7', 'unchanged-sku;3', 'new-sku;8'].join(
-        '\n',
-      ),
+      [
+        'баркод;склад;остаток',
+        'changed-sku;Основной;7',
+        'unchanged-sku;Химки;3',
+        'new-sku;Основной;8',
+      ].join('\n'),
     );
     listingsRedis.hGetAll.mockResolvedValue({
-      'changed-sku': JSON.stringify({ chrtID: 501, inStock: 2 }),
-      'unchanged-sku': JSON.stringify({ chrtID: 502, inStock: 3 }),
-      'removed-sku': JSON.stringify({ chrtID: 503, inStock: 4 }),
+      'changed-sku': JSON.stringify({
+        chrtID: 501,
+        inStock: 2,
+        warehouseId: MAIN_WAREHOUSE_ID,
+      }),
+      'unchanged-sku': JSON.stringify({
+        chrtID: 502,
+        inStock: 3,
+        warehouseId: KHIMKI_WAREHOUSE_ID,
+      }),
+      'removed-sku': JSON.stringify({
+        chrtID: 503,
+        inStock: 4,
+        warehouseId: KHIMKI_WAREHOUSE_ID,
+      }),
     });
     contentClient.post.mockReturnValueOnce(
       of({
@@ -194,28 +240,129 @@ describe('ContentService', () => {
 
     expect(result.diff).toEqual(
       expect.arrayContaining([
-        { chrtId: 501, amount: 7, amountDiff: 5 },
-        { chrtId: 504, amount: 8, amountDiff: 8 },
-        { chrtId: 503, amount: 0, amountDiff: -4 },
+        {
+          chrtId: 501,
+          amount: 7,
+          amountDiff: 5,
+          warehouseId: MAIN_WAREHOUSE_ID,
+        },
+        {
+          chrtId: 504,
+          amount: 8,
+          amountDiff: 8,
+          warehouseId: MAIN_WAREHOUSE_ID,
+        },
+        {
+          chrtId: 503,
+          amount: 0,
+          amountDiff: -4,
+          warehouseId: KHIMKI_WAREHOUSE_ID,
+        },
       ]),
     );
     expect(result.diff).toHaveLength(3);
     expect(result.toAdd).toEqual([
-      { 'changed-sku': { chrtID: 501, inStock: 7 } },
-      { 'new-sku': { chrtID: 504, inStock: 8 } },
+      {
+        'changed-sku': {
+          chrtID: 501,
+          inStock: 7,
+          warehouseId: MAIN_WAREHOUSE_ID,
+        },
+      },
+      {
+        'new-sku': {
+          chrtID: 504,
+          inStock: 8,
+          warehouseId: MAIN_WAREHOUSE_ID,
+        },
+      },
     ]);
     expect(result.toRemove).toEqual(['removed-sku']);
     expect(listingsRedis.hGetAll).toHaveBeenCalledWith(LISTINGS_CACHE_KEY);
     expect(contentClient.post).toHaveBeenCalledOnce();
   });
 
+  it('updates cached warehouse IDs even when stock amounts are unchanged', async () => {
+    readFileMock.mockResolvedValue(
+      [
+        'баркод;склад;остаток',
+        'legacy-sku;Основной;4',
+        'moved-sku;Основной;5',
+      ].join('\n'),
+    );
+    listingsRedis.hGetAll.mockResolvedValue({
+      'legacy-sku': JSON.stringify({ chrtID: 501, inStock: 4 }),
+      'moved-sku': JSON.stringify({
+        chrtID: 502,
+        inStock: 5,
+        warehouseId: KHIMKI_WAREHOUSE_ID,
+      }),
+    });
+
+    const result = await app.get(ContentService).getStocksDiff();
+
+    expect(result.diff).toEqual([]);
+    expect(result.toAdd).toEqual([
+      {
+        'legacy-sku': {
+          chrtID: 501,
+          inStock: 4,
+          warehouseId: MAIN_WAREHOUSE_ID,
+        },
+      },
+      {
+        'moved-sku': {
+          chrtID: 502,
+          inStock: 5,
+          warehouseId: MAIN_WAREHOUSE_ID,
+        },
+      },
+    ]);
+    expect(contentClient.post).not.toHaveBeenCalled();
+  });
+
+  it('preserves removed cached listings without a warehouse ID and continues valid diffs', async () => {
+    readFileMock.mockResolvedValue(
+      ['баркод;склад;остаток', 'present-sku;Основной;8'].join('\n'),
+    );
+    listingsRedis.hGetAll.mockResolvedValue({
+      'present-sku': JSON.stringify({
+        chrtID: 501,
+        inStock: 4,
+        warehouseId: MAIN_WAREHOUSE_ID,
+      }),
+      '2047646000320': JSON.stringify({ chrtID: 502, inStock: 3 }),
+    });
+
+    const result = await app.get(ContentService).getStocksDiff();
+
+    expect(result.diff).toEqual([
+      {
+        chrtId: 501,
+        amount: 8,
+        amountDiff: 4,
+        warehouseId: MAIN_WAREHOUSE_ID,
+      },
+    ]);
+    expect(result.toAdd).toEqual([
+      {
+        'present-sku': {
+          chrtID: 501,
+          inStock: 8,
+          warehouseId: MAIN_WAREHOUSE_ID,
+        },
+      },
+    ]);
+    expect(result.toRemove).toEqual([]);
+  });
+
   it('skips barcodes missing from listings and continues processing mapped stocks', async () => {
     readFileMock.mockResolvedValue(
       [
-        'баркод;остаток',
-        'changed-sku;7',
-        'missing-listing-sku;9',
-        'new-sku;8',
+        'баркод;склад;остаток',
+        'changed-sku;Основной;7',
+        'missing-listing-sku;Химки;9',
+        'new-sku;Основной;8',
       ].join('\n'),
     );
     listingsRedis.hGetAll.mockResolvedValue({
@@ -233,21 +380,57 @@ describe('ContentService', () => {
 
     expect(result).toEqual({
       diff: [
-        { chrtId: 501, amount: 7, amountDiff: 5 },
-        { chrtId: 504, amount: 8, amountDiff: 8 },
+        {
+          chrtId: 501,
+          amount: 7,
+          amountDiff: 5,
+          warehouseId: MAIN_WAREHOUSE_ID,
+        },
+        {
+          chrtId: 504,
+          amount: 8,
+          amountDiff: 8,
+          warehouseId: MAIN_WAREHOUSE_ID,
+        },
       ],
       toAdd: [
-        { 'changed-sku': { chrtID: 501, inStock: 7 } },
-        { 'new-sku': { chrtID: 504, inStock: 8 } },
+        {
+          'changed-sku': {
+            chrtID: 501,
+            inStock: 7,
+            warehouseId: MAIN_WAREHOUSE_ID,
+          },
+        },
+        {
+          'new-sku': {
+            chrtID: 504,
+            inStock: 8,
+            warehouseId: MAIN_WAREHOUSE_ID,
+          },
+        },
       ],
       toRemove: [],
     });
   });
 
   it('adds and removes stock entries in one Redis transaction', async () => {
-    const toAdd: StocksDiff['toAdd'] = [
-      { 'new-sku': { chrtID: 504, inStock: 8 } },
-      { 'another-new-sku': { chrtID: 505, inStock: 12 } },
+    const toAdd: Array<
+      Record<string, { chrtID: number; inStock: number; warehouseId: number }>
+    > = [
+      {
+        'new-sku': {
+          chrtID: 504,
+          inStock: 8,
+          warehouseId: MAIN_WAREHOUSE_ID,
+        },
+      },
+      {
+        'another-new-sku': {
+          chrtID: 505,
+          inStock: 12,
+          warehouseId: KHIMKI_WAREHOUSE_ID,
+        },
+      },
     ];
     const toRemove = ['removed-sku', 'another-removed-sku'];
     const operations: string[] = [];
@@ -288,8 +471,16 @@ describe('ContentService', () => {
     expect(operations).toEqual(['multi', 'hSet', 'hDel', 'exec']);
     expect(completed).toBe(false);
     expect(redisTransaction.hSet).toHaveBeenCalledWith(LISTINGS_CACHE_KEY, {
-      'new-sku': JSON.stringify({ chrtID: 504, inStock: 8 }),
-      'another-new-sku': JSON.stringify({ chrtID: 505, inStock: 12 }),
+      'new-sku': JSON.stringify({
+        chrtID: 504,
+        inStock: 8,
+        warehouseId: MAIN_WAREHOUSE_ID,
+      }),
+      'another-new-sku': JSON.stringify({
+        chrtID: 505,
+        inStock: 12,
+        warehouseId: KHIMKI_WAREHOUSE_ID,
+      }),
     });
     expect(redisTransaction.hDel).toHaveBeenCalledWith(
       LISTINGS_CACHE_KEY,

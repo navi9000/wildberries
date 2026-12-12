@@ -71,7 +71,7 @@ describe('Marketplace warehouses startup (e2e)', () => {
     app = undefined;
   });
 
-  it('fetches warehouse IDs and replaces the previous Redis set on startup', async () => {
+  it('does not store warehouse IDs in Redis on startup', async () => {
     const redisClient = createRedisClient(['old-warehouse-id']);
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
@@ -85,10 +85,11 @@ describe('Marketplace warehouses startup (e2e)', () => {
 
     await app.init();
 
-    expect(marketplaceApi.get).toHaveBeenCalledOnce();
-    expect(marketplaceApi.get).toHaveBeenCalledWith('/api/v3/warehouses');
-    const storedWarehouseIds = await redisClient.sMembers(WAREHOUSE_IDS_KEY);
-    expect(new Set(storedWarehouseIds)).toEqual(new Set(['123', '456']));
-    expect(storedWarehouseIds).toHaveLength(2);
+    expect(marketplaceApi.get).not.toHaveBeenCalled();
+    expect(redisClient.del).not.toHaveBeenCalledWith(WAREHOUSE_IDS_KEY);
+    expect(redisClient.sAdd).not.toHaveBeenCalledWith(
+      WAREHOUSE_IDS_KEY,
+      expect.anything(),
+    );
   });
 });
