@@ -3,11 +3,11 @@ import { Test } from '@nestjs/testing';
 import { of, throwError } from 'rxjs';
 import request from 'supertest';
 import { AppModule } from '../src/app.module.js';
-import { LISTINGS_REDIS } from '../src/content/listings-cache.js';
 import {
   CONTENT_API,
   MARKETPLACE_API,
 } from '../src/http-clients/http-clients.module.js';
+import { REDIS_CLIENT } from '../src/redis/redis.module.js';
 
 const CARDS_LIST_ENDPOINT = '/content/v2/get/cards/list';
 const firstPageCursor = {
@@ -96,7 +96,7 @@ describe('Content listings startup (e2e)', () => {
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     })
-      .overrideProvider(LISTINGS_REDIS)
+      .overrideProvider(REDIS_CLIENT)
       .useValue(redisClient)
       .overrideProvider(CONTENT_API)
       .useValue(contentClient)

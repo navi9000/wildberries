@@ -2,16 +2,14 @@ import { INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { of, throwError } from 'rxjs';
 import { AppModule } from '../src/app.module.js';
-import {
-  LISTINGS_CACHE_KEY,
-  LISTINGS_REDIS,
-} from '../src/content/listings-cache.js';
+import { LISTINGS_CACHE_KEY } from '../src/content/listings-cache.js';
 import {
   CONTENT_API,
   MARKETPLACE_API,
 } from '../src/http-clients/http-clients.module.js';
 import { WAREHOUSES } from '../src/marketplace/marketplace.constants.js';
 import { MarketplaceService } from '../src/marketplace/marketplace.service.js';
+import { REDIS_CLIENT } from '../src/redis/redis.module.js';
 
 const STOCK_UPDATE_STATUS_KEY = 'wildberries:stocks:update:status';
 const WAREHOUSE_IDS_KEY = 'wildberries:warehouses:ids';
@@ -114,7 +112,7 @@ describe('Marketplace stocks update (e2e)', () => {
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     })
-      .overrideProvider(LISTINGS_REDIS)
+      .overrideProvider(REDIS_CLIENT)
       .useValue(redisClient.client)
       .overrideProvider(CONTENT_API)
       .useValue(contentApi)

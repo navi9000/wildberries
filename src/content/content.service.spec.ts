@@ -14,7 +14,8 @@ import { of } from 'rxjs';
 import { CONTENT_API } from '../http-clients/http-clients.module.js';
 import { WAREHOUSES } from '../marketplace/marketplace.constants.js';
 import { ContentService } from './content.service.js';
-import { LISTINGS_CACHE_KEY, LISTINGS_REDIS } from './listings-cache.js';
+import { LISTINGS_CACHE_KEY } from './listings-cache.js';
+import { REDIS_CLIENT } from '../redis/redis.module.js';
 
 const MAIN_WAREHOUSE_ID = WAREHOUSES[0][0];
 const KHIMKI_WAREHOUSE_ID = WAREHOUSES[1][0];
@@ -76,7 +77,7 @@ describe('ContentService', () => {
       providers: [
         ContentService,
         { provide: CONTENT_API, useValue: contentClient },
-        { provide: LISTINGS_REDIS, useValue: listingsRedis },
+        { provide: REDIS_CLIENT, useValue: listingsRedis },
       ],
     }).compile();
   });

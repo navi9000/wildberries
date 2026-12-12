@@ -3,12 +3,12 @@ import { Test } from '@nestjs/testing';
 import { of } from 'rxjs';
 import request from 'supertest';
 import { AppModule } from '../src/app.module.js';
-import { LISTINGS_REDIS } from '../src/content/listings-cache.js';
 import {
   CONTENT_API,
   MARKETPLACE_API,
 } from '../src/http-clients/http-clients.module.js';
 import { STOCK_UPDATE_STATUS_KEY } from '../src/marketplace/marketplace.constants.js';
+import { REDIS_CLIENT } from '../src/redis/redis.module.js';
 
 function createRedisClient(updateStatus: string | null) {
   let isOpen = false;
@@ -82,7 +82,7 @@ describe('Update status page (e2e)', () => {
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     })
-      .overrideProvider(LISTINGS_REDIS)
+      .overrideProvider(REDIS_CLIENT)
       .useValue(redisClient)
       .overrideProvider(CONTENT_API)
       .useValue(contentApi)

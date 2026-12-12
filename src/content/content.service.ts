@@ -11,11 +11,9 @@ import type { RedisClientType } from 'redis';
 import { firstValueFrom } from 'rxjs';
 import { CONTENT_API } from '../http-clients/http-clients.module.js';
 import { requestWithLogging } from '../http-clients/request-with-logging.js';
-import {
-  LISTINGS_CACHE_KEY,
-  LISTINGS_REDIS,
-} from './listings-cache.constants.js';
+import { LISTINGS_CACHE_KEY } from './listings-cache.constants.js';
 import { WAREHOUSES } from '../marketplace/marketplace.constants.js';
+import { REDIS_CLIENT } from '../redis/redis.module.js';
 
 const CARDS_LIST_ENDPOINT = '/content/v2/get/cards/list';
 const DEFAULT_CURSOR_LIMIT = 100;
@@ -110,8 +108,8 @@ function parseCachedListing(sku: string, value: string): CachedListing {
 export class ContentService {
   constructor(
     @Inject(CONTENT_API) private readonly contentApi: HttpService,
-    @Inject(LISTINGS_REDIS)
-    private readonly listingsRedis: Pick<RedisClientType, 'hGetAll' | 'multi'>,
+    @Inject(REDIS_CLIENT)
+    private readonly redis: Pick<RedisClientType, 'hGetAll' | 'multi'>,
   ) {}
 
   async getStocks(): Promise<StockItem[]> {
@@ -170,7 +168,7 @@ export class ContentService {
 
   async getStocksDiff(): Promise<StocksDiff> {
     const stocks = await this.getStocks();
-    const cachedStocks = await this.listingsRedis.hGetAll(LISTINGS_CACHE_KEY);
+    const cachedStocks = await this.redis.hGetAll(LISTINGS_CACHE_KEY);
     const currentSkus = new Set(stocks.map(({ skus }) => skus));
     const newStocks = stocks.filter(
       ({ skus }) => !Object.prototype.hasOwnProperty.call(cachedStocks, skus),
@@ -260,7 +258,7 @@ export class ContentService {
       return;
     }
 
-    const transaction = this.listingsRedis.multi();
+    const transaction = this.redis.multi();
     if (Object.keys(listings).length > 0) {
       transaction.hSet(LISTINGS_CACHE_KEY, listings);
     }

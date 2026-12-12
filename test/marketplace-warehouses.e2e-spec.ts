@@ -2,11 +2,9 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { of } from 'rxjs';
 import { AppModule } from '../src/app.module.js';
-import {
-  LISTINGS_CACHE_KEY,
-  LISTINGS_REDIS,
-} from '../src/content/listings-cache.js';
+import { LISTINGS_CACHE_KEY } from '../src/content/listings-cache.js';
 import { MARKETPLACE_API } from '../src/http-clients/http-clients.module.js';
+import { REDIS_CLIENT } from '../src/redis/redis.module.js';
 
 const WAREHOUSE_IDS_KEY = 'wildberries:warehouses:ids';
 
@@ -76,7 +74,7 @@ describe('Marketplace warehouses startup (e2e)', () => {
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     })
-      .overrideProvider(LISTINGS_REDIS)
+      .overrideProvider(REDIS_CLIENT)
       .useValue(redisClient)
       .overrideProvider(MARKETPLACE_API)
       .useValue(marketplaceApi)

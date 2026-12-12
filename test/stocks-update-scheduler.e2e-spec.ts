@@ -6,15 +6,13 @@ import { Test } from '@nestjs/testing';
 import { of, throwError } from 'rxjs';
 import { AppModule } from '../src/app.module.js';
 import { ContentService } from '../src/content/content.service.js';
-import {
-  LISTINGS_CACHE_KEY,
-  LISTINGS_REDIS,
-} from '../src/content/listings-cache.js';
+import { LISTINGS_CACHE_KEY } from '../src/content/listings-cache.js';
 import {
   CONTENT_API,
   MARKETPLACE_API,
 } from '../src/http-clients/http-clients.module.js';
 import { WAREHOUSES } from '../src/marketplace/marketplace.constants.js';
+import { REDIS_CLIENT } from '../src/redis/redis.module.js';
 
 const TARGET_CHRT_ID = 9001;
 const STOCKS_CSV_HEADER = 'баркод;склад;остаток';
@@ -192,7 +190,7 @@ describe('Stock update scheduler (e2e)', () => {
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     })
-      .overrideProvider(LISTINGS_REDIS)
+      .overrideProvider(REDIS_CLIENT)
       .useValue(redisClient.client)
       .overrideProvider(CONTENT_API)
       .useValue(contentApi)
