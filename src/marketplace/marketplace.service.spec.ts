@@ -5,6 +5,7 @@ import { of, throwError } from 'rxjs';
 import { MARKETPLACE_API } from '../http-clients/http-clients.module.js';
 import { MarketplaceModule } from './marketplace.module.js';
 import { MarketplaceService } from './marketplace.service.js';
+import { RedisModule } from '../redis/redis.module.js';
 
 describe('MarketplaceService', () => {
   let app: TestingModule;
@@ -40,8 +41,9 @@ describe('MarketplaceService', () => {
 
     app = await Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }),
+        ConfigModule.forRoot({ isGlobal: true }),
         MarketplaceModule,
+        RedisModule,
       ],
     })
       .overrideProvider(MARKETPLACE_API)

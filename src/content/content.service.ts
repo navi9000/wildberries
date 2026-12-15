@@ -11,10 +11,9 @@ import type { RedisClientType } from 'redis';
 import { firstValueFrom } from 'rxjs';
 import { CONTENT_API } from '../http-clients/http-clients.module.js';
 import { requestWithLogging } from '../http-clients/request-with-logging.js';
-import {
-  LISTINGS_CACHE_KEY,
-  LISTINGS_REDIS,
-} from './listings-cache.constants.js';
+import { WAREHOUSES } from '../marketplace/marketplace.constants.js';
+import { REDIS_CLIENT } from '../redis/redis.module.js';
+import { getListingsKey } from '../redis/redis.constants.js';
 
 const CARDS_LIST_ENDPOINT = '/content/v2/get/cards/list';
 const DEFAULT_CURSOR_LIMIT = 100;
@@ -43,17 +42,26 @@ interface CardsListResponse {
 
 interface StockItem {
   skus: string;
+  warehouseId: number;
   inStock: number;
 }
 
 interface CachedListing {
   chrtID: number;
   inStock: number;
+  warehouseId: number | undefined;
 }
 
 export interface StocksDiff {
-  diff: Array<{ chrtId: number; amount: number; amountDiff: number }>;
-  toAdd: Array<Record<string, { chrtID: number; inStock: number }>>;
+  diff: Array<{
+    chrtId: number;
+    amount: number;
+    amountDiff: number;
+    warehouseId: number;
+  }>;
+  toAdd: Array<
+    Record<string, { chrtID: number; inStock: number; warehouseId: number }>
+  >;
   toRemove: string[];
 }
 
@@ -81,24 +89,27 @@ function parseCachedListing(sku: string, value: string): CachedListing {
   }
 
   const listing = parsed as Record<string, unknown>;
+  const warehouseId = listing.warehouseId;
   if (
     typeof listing.chrtID !== 'number' ||
     !Number.isInteger(listing.chrtID) ||
     typeof listing.inStock !== 'number' ||
-    !Number.isFinite(listing.inStock)
+    !Number.isFinite(listing.inStock) ||
+    (warehouseId !== undefined &&
+      (typeof warehouseId !== 'number' || !Number.isInteger(warehouseId)))
   ) {
     throw new Error(`Invalid cached listing for barcode ${sku}`);
   }
 
-  return { chrtID: listing.chrtID, inStock: listing.inStock };
+  return { chrtID: listing.chrtID, inStock: listing.inStock, warehouseId };
 }
 
 @Injectable()
 export class ContentService {
   constructor(
     @Inject(CONTENT_API) private readonly contentApi: HttpService,
-    @Inject(LISTINGS_REDIS)
-    private readonly listingsRedis: Pick<RedisClientType, 'hGetAll' | 'multi'>,
+    @Inject(REDIS_CLIENT)
+    private readonly redis: Pick<RedisClientType, 'hGetAll' | 'multi'>,
   ) {}
 
   async getStocks(): Promise<StockItem[]> {
@@ -123,7 +134,7 @@ export class ContentService {
     }
 
     const [header, ...rows] = contents.split(/\r?\n/);
-    if (header?.trim() !== 'баркод;остаток') {
+    if (header?.trim() !== 'баркод;склад;остаток') {
       throw new Error('Invalid stock CSV header');
     }
 
@@ -133,24 +144,31 @@ export class ContentService {
       }
 
       const columns = row.split(';');
-      if (columns.length !== 2) {
+      if (columns.length !== 3) {
         throw new Error(`Invalid stock CSV row ${index + 2}`);
       }
 
-      const [skus, stock] = columns.map((column) => column.trim());
+      const [skus, warehouseName, stock] = columns.map((column) =>
+        column.trim(),
+      );
+      const warehouse = WAREHOUSES.find(([, name]) => name === warehouseName);
+      if (warehouse === undefined) {
+        throw new Error(`Unknown warehouse on stock CSV row ${index + 2}`);
+      }
+
       const parsedStock = Number(stock);
       const inStock = Number.isFinite(parsedStock) ? parsedStock : 0;
       if (!skus) {
         throw new Error(`Invalid stock CSV row ${index + 2}`);
       }
 
-      return [{ skus, inStock }];
+      return [{ skus, warehouseId: warehouse[0], inStock }];
     });
   }
 
   async getStocksDiff(): Promise<StocksDiff> {
     const stocks = await this.getStocks();
-    const cachedStocks = await this.listingsRedis.hGetAll(LISTINGS_CACHE_KEY);
+    const cachedStocks = await this.redis.hGetAll(getListingsKey());
     const currentSkus = new Set(stocks.map(({ skus }) => skus));
     const newStocks = stocks.filter(
       ({ skus }) => !Object.prototype.hasOwnProperty.call(cachedStocks, skus),
@@ -158,11 +176,10 @@ export class ContentService {
     const listings = newStocks.length > 0 ? await this.getAllListings() : {};
 
     const diff: StocksDiff['diff'] = [];
-    const toAdd: Array<Record<string, { chrtID: number; inStock: number }>> =
-      [];
+    const toAdd: StocksDiff['toAdd'] = [];
     const toRemove: string[] = [];
 
-    for (const { skus, inStock } of stocks) {
+    for (const { skus, inStock, warehouseId } of stocks) {
       const cachedValue = cachedStocks[skus];
       if (cachedValue === undefined) {
         const chrtID = listings[skus];
@@ -174,29 +191,48 @@ export class ContentService {
           continue;
         }
 
-        diff.push({ chrtId: chrtID, amount: inStock, amountDiff: inStock });
-        toAdd.push({ [skus]: { chrtID, inStock } });
+        diff.push({
+          chrtId: chrtID,
+          amount: inStock,
+          amountDiff: inStock,
+          warehouseId,
+        });
+        toAdd.push({ [skus]: { chrtID, inStock, warehouseId } });
         continue;
       }
 
       const cached = parseCachedListing(skus, cachedValue);
-      if (cached.inStock !== inStock) {
-        diff.push({
-          chrtId: cached.chrtID,
-          amount: inStock,
-          amountDiff: inStock - cached.inStock,
+      if (cached.inStock !== inStock || cached.warehouseId !== warehouseId) {
+        if (cached.inStock !== inStock) {
+          diff.push({
+            chrtId: cached.chrtID,
+            amount: inStock,
+            amountDiff: inStock - cached.inStock,
+            warehouseId,
+          });
+        }
+        toAdd.push({
+          [skus]: { chrtID: cached.chrtID, inStock, warehouseId },
         });
-        toAdd.push({ [skus]: { chrtID: cached.chrtID, inStock } });
       }
     }
 
     for (const [sku, cachedValue] of Object.entries(cachedStocks)) {
       if (!currentSkus.has(sku)) {
         const cached = parseCachedListing(sku, cachedValue);
+        if (cached.warehouseId === undefined) {
+          Logger.error(
+            `Missing warehouse ID for removed barcode ${sku} in listings cache`,
+            undefined,
+            ContentService.name,
+          );
+          continue;
+        }
         diff.push({
           chrtId: cached.chrtID,
           amount: 0,
           amountDiff: -cached.inStock,
+          warehouseId: cached.warehouseId,
         });
         toRemove.push(sku);
       }
@@ -222,12 +258,12 @@ export class ContentService {
       return;
     }
 
-    const transaction = this.listingsRedis.multi();
+    const transaction = this.redis.multi();
     if (Object.keys(listings).length > 0) {
-      transaction.hSet(LISTINGS_CACHE_KEY, listings);
+      transaction.hSet(getListingsKey(), listings);
     }
     if (toRemove.length > 0) {
-      transaction.hDel(LISTINGS_CACHE_KEY, toRemove);
+      transaction.hDel(getListingsKey(), toRemove);
     }
     await transaction.exec();
   }

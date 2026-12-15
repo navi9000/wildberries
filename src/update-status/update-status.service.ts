@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { RedisClientType } from 'redis';
-import { LISTINGS_REDIS } from '../content/listings-cache.constants.js';
-import { STOCK_UPDATE_STATUS_KEY } from '../marketplace/marketplace.constants.js';
+import { REDIS_CLIENT } from '../redis/redis.module.js';
+import { getStocksUpdateStatusKey } from '../redis/redis.constants.js';
 
 interface StockUpdateStatus {
   lastRunAt?: string;
@@ -12,12 +12,12 @@ interface StockUpdateStatus {
 @Injectable()
 export class UpdateStatusService {
   constructor(
-    @Inject(LISTINGS_REDIS)
+    @Inject(REDIS_CLIENT)
     private readonly redis: Pick<RedisClientType, 'get'>,
   ) {}
 
   async renderPage(): Promise<string> {
-    const serializedStatus = await this.redis.get(STOCK_UPDATE_STATUS_KEY);
+    const serializedStatus = await this.redis.get(getStocksUpdateStatusKey());
     const status =
       serializedStatus === null
         ? undefined

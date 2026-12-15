@@ -1,70 +1,23 @@
 import {
   Inject,
   Injectable,
-  Logger,
   type OnApplicationBootstrap,
-  type OnApplicationShutdown,
-  type OnModuleInit,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import type { FactoryProvider } from '@nestjs/common';
-import { createClient, type RedisClientType } from 'redis';
-import {
-  LISTINGS_CACHE_KEY,
-  LISTINGS_REDIS,
-} from './listings-cache.constants.js';
+import { type RedisClientType } from 'redis';
 import { ContentService } from './content.service.js';
-
-export {
-  LISTINGS_CACHE_KEY,
-  LISTINGS_REDIS,
-} from './listings-cache.constants.js';
-
-export const listingsRedisProvider: FactoryProvider<RedisClientType> = {
-  provide: LISTINGS_REDIS,
-  inject: [ConfigService],
-  useFactory: (configService: ConfigService) => {
-    const client = createClient({
-      url: configService.get<string>('REDIS_URL') ?? 'redis://127.0.0.1:6379',
-    });
-    client.on('error', (error: Error) => {
-      Logger.error('Redis listings client error', error.stack);
-    });
-    return client;
-  },
-};
-
-@Injectable()
-export class ListingsRedisLifecycle
-  implements OnModuleInit, OnApplicationShutdown
-{
-  constructor(
-    @Inject(LISTINGS_REDIS) private readonly redis: RedisClientType,
-  ) {}
-
-  async onModuleInit(): Promise<void> {
-    if (!this.redis.isOpen) {
-      await this.redis.connect();
-    }
-  }
-
-  async onApplicationShutdown(): Promise<void> {
-    if (this.redis.isOpen) {
-      await this.redis.quit();
-    }
-  }
-}
+import { REDIS_CLIENT } from '../redis/redis.module.js';
+import { getListingsKey } from '../redis/redis.constants.js';
 
 @Injectable()
 export class ListingsCacheInitializer implements OnApplicationBootstrap {
   constructor(
-    @Inject(LISTINGS_REDIS)
+    @Inject(REDIS_CLIENT)
     private readonly redis: Pick<RedisClientType, 'hGetAll' | 'hSet'>,
     private readonly contentService: ContentService,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
-    const cachedListings = await this.redis.hGetAll(LISTINGS_CACHE_KEY);
+    const cachedListings = await this.redis.hGetAll(getListingsKey());
     if (Object.keys(cachedListings).length > 0) {
       return;
     }
@@ -77,7 +30,7 @@ export class ListingsCacheInitializer implements OnApplicationBootstrap {
           JSON.stringify({ chrtID: chrtID, inStock: 0 }),
         ]),
       );
-      await this.redis.hSet(LISTINGS_CACHE_KEY, stringListings);
+      await this.redis.hSet(getListingsKey(), stringListings);
     }
   }
 }
